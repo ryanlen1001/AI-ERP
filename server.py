@@ -11,6 +11,7 @@
 로그인: 아이디·비밀번호 계정(회원과 1:1)과 세션 쿠키를 사용한다. 처음 접속하면 login.html에서 마스터 계정을 만든다.
   GW_PASSWORD 또는 data/password 파일이 있으면 그 값이 '최초 설정 키'가 된다(없으면 누구나 최초 설정 가능).
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -23,23 +24,46 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+
+import ai_service
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, "data")
 DB_PATH = os.path.join(DATA_DIR, "groupware.db")
 DATA_GO_KR_KEY_FILE = os.path.join(DATA_DIR, "data-go-kr.key")
 HOLIDAY_DIR = os.path.join(DATA_DIR, "holidays")
+ATTACHMENTS_DIR = os.path.join(DATA_DIR, "attachments")
 LEGACY_JSON = os.path.join(DATA_DIR, "store.json")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
 BACKUP_DAILY_DAYS = 90
 KEY_PREFIX = "ai-groupware-"
 MAX_BODY = 20 * 1024 * 1024
-BLOCKED_PREFIXES = ("/data", "/server.py", "/deploy", "/.")
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+ALLOWED_ATTACHMENT_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".pdf", ".txt"}
+ALLOWED_ATTACHMENT_MIMES = {"image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain"}
+BLOCKED_PREFIXES = ("/data", "/server.py", "/ai_service.py", "/deploy", "/tests", "/docs", "/.")
+PLAN_LIMITS = {"free": 30, "starter": 300, "growth": 1000, "pro": 3000}
+QUOTA_FEATURES = ("ocr_draft", "extract_todo")
+DEFAULT_MENU_ROLES = {
+    "directory": ["master", "admin", "member"],
+    "cost": ["master", "admin"],
+    "sales": ["master", "admin", "member"],
+    "meeting": ["master", "admin", "member"],
+    "receipt": ["master", "admin", "member"],
+    "approval": ["master", "admin", "member"],
+    "finance": ["master", "admin"],
+    "document": ["master", "admin", "member"],
+}
+STORE_KEY_MENU = {
+    KEY_PREFIX + "cost-v1": "cost",
+    KEY_PREFIX + "projects": "sales",
+    KEY_PREFIX + "receipts": "receipt",
+}
 SESSION_COOKIE = "gw_session"
 SESSION_DAYS = 30
 PUBLIC_PATHS = ("/login.html", "/styles.css")
@@ -305,6 +329,33 @@ def init_db():
         if "username" not in [c[1] for c in db.execute("PRAGMA table_info(signups)")]:
             db.execute("ALTER TABLE signups ADD COLUMN username TEXT NOT NULL DEFAULT ''")
         db.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, member_id TEXT NOT NULL, expires REAL NOT NULL)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS attachments ("
+            "id TEXT PRIMARY KEY, original_name TEXT NOT NULL, stored_name TEXT NOT NULL, "
+            "content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, "
+            "scope TEXT NOT NULL, uploaded_by TEXT NOT NULL, created_at REAL NOT NULL)"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS ai_audit_logs ("
+            "id TEXT PRIMARY KEY, created_at REAL NOT NULL, member_id TEXT NOT NULL, "
+            "member_name TEXT NOT NULL, member_role TEXT NOT NULL, feature TEXT NOT NULL, "
+            "provider TEXT NOT NULL, target_type TEXT NOT NULL DEFAULT '', target_id TEXT NOT NULL DEFAULT '', "
+            "attachment_id TEXT NOT NULL DEFAULT '', input_summary TEXT NOT NULL DEFAULT '', "
+            "suggested_json TEXT NOT NULL DEFAULT '{}', final_json TEXT NOT NULL DEFAULT '', "
+            "edited_fields TEXT NOT NULL DEFAULT '[]', human_verified INTEGER NOT NULL DEFAULT 0, "
+            "verified_by TEXT NOT NULL DEFAULT '', verified_at REAL, status TEXT NOT NULL DEFAULT 'suggested')"
+        )
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS ai_settings ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), plan TEXT NOT NULL DEFAULT 'starter', "
+            "monthly_limit INTEGER NOT NULL DEFAULT 300, external_consent INTEGER NOT NULL DEFAULT 0, "
+            "updated_at REAL NOT NULL)"
+        )
+        db.execute(
+            "INSERT OR IGNORE INTO ai_settings (id, plan, monthly_limit, external_consent, updated_at) "
+            "VALUES (1, 'starter', 300, 0, ?)",
+            (time.time(),),
+        )
         empty = db.execute("SELECT COUNT(*) FROM kv").fetchone()[0] == 0
         if empty and os.path.exists(LEGACY_JSON):
             with open(LEGACY_JSON, encoding="utf-8") as f:
@@ -555,23 +606,410 @@ def master_member_id():
     return None
 
 
-# 쓰기 권한이 필요한 데이터: 회원 목록은 마스터·관리자, 메뉴 권한·순서는 마스터, 회원정보(연락처)는 본인
+# 쓰기·읽기 권한이 필요한 데이터: 서버 측 RBAC 강제
 MASTER_ONLY_KEYS = (KEY_PREFIX + "menu-permissions", KEY_PREFIX + "menu-order")
 MEMBERS_KEY = KEY_PREFIX + "members"
 PROFILE_PREFIX = KEY_PREFIX + "profile-"
+RECEIPTS_KEY = KEY_PREFIX + "receipts"
+PROJECTS_KEY = KEY_PREFIX + "projects"
+COST_KEY = KEY_PREFIX + "cost-v1"
+
+
+def get_menu_permissions():
+    """서버 측 메뉴별 허용 등급 맵을 반환한다(마스터는 항상 포함)."""
+    entry = get_entry(KEY_PREFIX + "menu-permissions")
+    saved = {}
+    if entry:
+        try:
+            parsed = json.loads(entry["value"])
+            if isinstance(parsed, dict):
+                saved = parsed
+        except ValueError:
+            saved = {}
+    perms = {}
+    all_roles = ("master", "admin", "member")
+    for menu_id, default_roles in DEFAULT_MENU_ROLES.items():
+        val = saved.get(menu_id)
+        if isinstance(val, list):
+            roles = list(val)
+        elif val == "all":
+            roles = list(all_roles)
+        elif val == "admin":
+            roles = ["master", "admin"]
+        else:
+            roles = list(default_roles)
+        if "master" not in roles:
+            roles.insert(0, "master")
+        perms[menu_id] = [r for r in all_roles if r in roles]
+    return perms
+
+
+def can_access_menu(member_id, menu_id):
+    me = member_of(member_id)
+    if not me or me.get("active") is False:
+        return False
+    role = me.get("role")
+    if role == "master":
+        return True
+    allowed = get_menu_permissions().get(menu_id)
+    return allowed is None or role in allowed
+
+
+def may_read(member_id, key):
+    menu_id = STORE_KEY_MENU.get(key)
+    if menu_id:
+        return can_access_menu(member_id, menu_id)
+    return True
+
+
+def load_store_for(member_id):
+    return {k: v for k, v in load_store().items() if may_read(member_id, k)}
+
+
+def _json_list(raw):
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except ValueError:
+        return []
+
+
+def _receipt_core(v):
+    return (
+        v.get("date"), v.get("kind"), v.get("account"), v.get("partner"),
+        v.get("summary"), v.get("amount"), v.get("memo"), v.get("writer"),
+        v.get("bizNo"), v.get("status"),
+    )
+
+
+def validate_receipts_write(me, new_value):
+    """일반 회원의 전표 승인/반려·승인전표 수정·타인 전표 삭제를 서버에서 차단한다."""
+    if me.get("role") in ("master", "admin"):
+        return None
+    try:
+        new_list = json.loads(new_value)
+    except ValueError:
+        return "전표 데이터 형식이 올바르지 않습니다."
+    if not isinstance(new_list, list):
+        return "전표 데이터 형식이 올바르지 않습니다."
+    old_entry = get_entry(RECEIPTS_KEY)
+    old_list = _json_list(old_entry["value"] if old_entry else "")
+    old_by_id = {str(v.get("id")): v for v in old_list if isinstance(v, dict) and v.get("id")}
+    new_by_id = {str(v.get("id")): v for v in new_list if isinstance(v, dict) and v.get("id")}
+    my_name = me.get("name", "")
+
+    for oid, old_v in old_by_id.items():
+        if oid not in new_by_id:
+            if old_v.get("status") == "approved" or old_v.get("writer") != my_name:
+                return "승인된 전표나 다른 사람의 전표는 마스터·관리자만 삭제할 수 있습니다."
+
+    for nid, new_v in new_by_id.items():
+        old_v = old_by_id.get(nid)
+        if old_v is None:
+            if new_v.get("status") not in (None, "", "pending"):
+                return "일반 회원은 전표를 승인 또는 반려 상태로 등록할 수 없습니다."
+        else:
+            if new_v.get("status") != old_v.get("status"):
+                return "전표 승인·반려는 마스터·관리자만 처리할 수 있습니다."
+            if _receipt_core(new_v) != _receipt_core(old_v):
+                if old_v.get("status") != "pending":
+                    return "승인 또는 반려된 전표는 일반 회원이 수정할 수 없습니다."
+                if old_v.get("writer") != my_name:
+                    return "다른 사람이 작성한 전표는 수정할 수 없습니다."
+    return None
+
+
+def validate_projects_write(me, new_value):
+    """일반 회원의 프로젝트 삭제를 서버에서 차단한다."""
+    if me.get("role") in ("master", "admin"):
+        return None
+    try:
+        new_list = json.loads(new_value)
+    except ValueError:
+        return "프로젝트 데이터 형식이 올바르지 않습니다."
+    if not isinstance(new_list, list):
+        return "프로젝트 데이터 형식이 올바르지 않습니다."
+    old_entry = get_entry(PROJECTS_KEY)
+    old_list = _json_list(old_entry["value"] if old_entry else "")
+    old_ids = {str(p.get("id")) for p in old_list if isinstance(p, dict) and p.get("id")}
+    new_ids = {str(p.get("id")) for p in new_list if isinstance(p, dict) and p.get("id")}
+    if old_ids - new_ids:
+        return "프로젝트 삭제는 마스터·관리자만 할 수 있습니다."
+    return None
+
+
+def check_write_permission(member_id, key, value):
+    """(허용 여부, 거부 사유)를 돌려준다. value가 None이면 삭제 요청."""
+    if key.startswith(PROFILE_PREFIX):
+        if key == PROFILE_PREFIX + member_id:
+            return True, ""
+        return False, "본인의 회원정보만 수정할 수 있습니다."
+    me = member_of(member_id) or {}
+    role = me.get("role")
+    if key in MASTER_ONLY_KEYS:
+        return (role == "master", "" if role == "master" else "마스터만 이 설정을 변경할 수 있습니다.")
+    if key == MEMBERS_KEY:
+        return (role in ("master", "admin"), "" if role in ("master", "admin") else "회원 정보는 마스터·관리자만 수정할 수 있습니다.")
+    menu_id = STORE_KEY_MENU.get(key)
+    if menu_id:
+        if not can_access_menu(member_id, menu_id):
+            return False, "해당 메뉴에 대한 접근 권한이 없습니다."
+        if value is None and role not in ("master", "admin"):
+            return False, "업무 데이터 전체 삭제는 마스터·관리자만 할 수 있습니다."
+        if value is not None and key == RECEIPTS_KEY:
+            err = validate_receipts_write(me, value)
+            if err:
+                return False, err
+        if value is not None and key == PROJECTS_KEY:
+            err = validate_projects_write(me, value)
+            if err:
+                return False, err
+    return True, ""
 
 
 def may_write(member_id, key, value):
     """이 회원이 해당 키를 value로 바꿔도 되는지 (value는 삭제 시 None)."""
-    if key.startswith(PROFILE_PREFIX):
-        return key == PROFILE_PREFIX + member_id  # 회원정보는 본인 것만
+    ok, _ = check_write_permission(member_id, key, value)
+    return ok
+
+
+# ---------- 증빙 파일 저장소 · AI 설정 · 한도 · 감사 로그 ----------
+def save_attachment(member_id, scope, filename, content_type, raw_bytes):
+    if scope not in ("cost", "receipt"):
+        raise ValueError("첨부 범위(scope)는 cost 또는 receipt여야 합니다.")
+    if not raw_bytes:
+        raise ValueError("빈 파일은 업로드할 수 없습니다.")
+    if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("파일 크기는 최대 5MB까지 허용됩니다.")
+    original = os.path.basename(str(filename or "attachment")).strip() or "attachment"
+    ext = os.path.splitext(original)[1].lower()
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if ext not in ALLOWED_ATTACHMENT_EXTS:
+        raise ValueError("지원하지 않는 파일 형식입니다. (JPG, PNG, WEBP, PDF, TXT 허용)")
+    if ctype and ctype not in ALLOWED_ATTACHMENT_MIMES and ctype != "application/octet-stream":
+        raise ValueError("지원하지 않는 MIME 형식입니다.")
+    if not ctype or ctype == "application/octet-stream":
+        ctype = {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+            ".webp": "image/webp", ".pdf": "application/pdf", ".txt": "text/plain",
+        }.get(ext, "application/octet-stream")
+    att_id = "att-" + date.today().strftime("%Y%m%d") + "-" + secrets.token_hex(6)
+    stored_name = att_id + ext
+    os.makedirs(ATTACHMENTS_DIR, exist_ok=True)
+    with open(os.path.join(ATTACHMENTS_DIR, stored_name), "wb") as f:
+        f.write(raw_bytes)
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    now = time.time()
+    with connect() as db:
+        db.execute(
+            "INSERT INTO attachments (id, original_name, stored_name, content_type, size_bytes, sha256, scope, uploaded_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (att_id, original[:120], stored_name, ctype, len(raw_bytes), sha, scope, member_id, now),
+        )
+    return {
+        "id": att_id,
+        "filename": original[:120],
+        "contentType": ctype,
+        "sizeBytes": len(raw_bytes),
+        "scope": scope,
+        "url": "/api/attachments/" + att_id,
+        "createdAt": now,
+    }
+
+
+def get_attachment(att_id):
+    with connect() as db:
+        row = db.execute(
+            "SELECT id, original_name, stored_name, content_type, size_bytes, sha256, scope, uploaded_by, created_at "
+            "FROM attachments WHERE id = ?",
+            (att_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": row[0], "filename": row[1], "storedName": row[2], "contentType": row[3],
+        "sizeBytes": row[4], "sha256": row[5], "scope": row[6], "uploadedBy": row[7], "createdAt": row[8],
+    }
+
+
+def read_attachment_bytes(att):
+    path = os.path.join(ATTACHMENTS_DIR, att["storedName"])
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def get_ai_settings():
+    with connect() as db:
+        row = db.execute("SELECT plan, monthly_limit, external_consent, updated_at FROM ai_settings WHERE id = 1").fetchone()
+    if not row:
+        return {"plan": "starter", "monthlyLimit": 300, "externalConsent": False, "updatedAt": 0}
+    return {"plan": row[0], "monthlyLimit": int(row[1]), "externalConsent": bool(row[2]), "updatedAt": row[3]}
+
+
+def update_ai_settings(plan=None, monthly_limit=None, external_consent=None):
+    cur = get_ai_settings()
+    next_plan = plan if plan in PLAN_LIMITS else cur["plan"]
+    if monthly_limit is not None:
+        next_limit = max(0, min(100000, int(monthly_limit)))
+    elif plan in PLAN_LIMITS:
+        next_limit = PLAN_LIMITS[plan]
+    else:
+        next_limit = cur["monthlyLimit"]
+    next_consent = cur["externalConsent"] if external_consent is None else bool(external_consent)
+    now = time.time()
+    with connect() as db:
+        db.execute(
+            "UPDATE ai_settings SET plan = ?, monthly_limit = ?, external_consent = ?, updated_at = ? WHERE id = 1",
+            (next_plan, next_limit, 1 if next_consent else 0, now),
+        )
+    return get_ai_settings()
+
+
+def current_month_window():
+    today = date.today()
+    month_start = datetime(today.year, today.month, 1).timestamp()
+    next_y = today.year + (1 if today.month == 12 else 0)
+    next_m = 1 if today.month == 12 else today.month + 1
+    reset_iso = "%04d-%02d-01" % (next_y, next_m)
+    return "%04d-%02d" % (today.year, today.month), month_start, reset_iso
+
+
+def ai_quota_status():
+    settings = get_ai_settings()
+    month_str, start_ts, reset_iso = current_month_window()
+    placeholders = ",".join("?" for _ in QUOTA_FEATURES)
+    with connect() as db:
+        used = db.execute(
+            "SELECT COUNT(*) FROM ai_audit_logs WHERE created_at >= ? AND feature IN (" + placeholders + ") AND status != 'blocked_quota'",
+            (start_ts,) + QUOTA_FEATURES,
+        ).fetchone()[0]
+    limit = settings["monthlyLimit"]
+    remaining = max(0, limit - used)
+    pct = round(used / limit * 100, 1) if limit > 0 else 100.0
+    has_api_key = bool(os.environ.get("GW_AI_API_KEY", "").strip())
+    provider = "live" if (has_api_key and settings["externalConsent"]) else "mock"
+    return {
+        "plan": settings["plan"],
+        "month": month_str,
+        "used": used,
+        "limit": limit,
+        "remaining": remaining,
+        "pct": pct,
+        "resetAt": reset_iso,
+        "warning80": limit > 0 and used >= int(limit * 0.8),
+        "exceeded": limit <= 0 or used >= limit,
+        "externalConsent": settings["externalConsent"],
+        "hasApiKey": has_api_key,
+        "provider": provider,
+    }
+
+
+def record_ai_audit(member_id, feature, provider, input_summary="", suggested=None,
+                    target_type="", target_id="", attachment_id="", status="suggested"):
     me = member_of(member_id) or {}
-    role = me.get("role")
-    if key in MASTER_ONLY_KEYS:
-        return role == "master"
-    if key != MEMBERS_KEY or role in ("master", "admin"):
-        return True
-    return False  # 일반 회원은 이름·아이디·직급 등 회원 정보를 바꿀 수 없다 (연락처는 profile-<id> 키)
+    run_id = "airun-" + secrets.token_hex(6)
+    now = time.time()
+    with connect() as db:
+        db.execute(
+            "INSERT INTO ai_audit_logs (id, created_at, member_id, member_name, member_role, feature, provider, "
+            "target_type, target_id, attachment_id, input_summary, suggested_json, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                run_id, now, member_id, str(me.get("name") or ""), str(me.get("role") or ""),
+                feature, provider, target_type, target_id, attachment_id,
+                ai_service.mask_pii(str(input_summary or ""))[:300],
+                json.dumps(suggested or {}, ensure_ascii=False),
+                status,
+            ),
+        )
+    return run_id
+
+
+def confirm_ai_audit(run_id, member_id, target_type, target_id, final_data):
+    with connect() as db:
+        row = db.execute(
+            "SELECT member_id, suggested_json, status FROM ai_audit_logs WHERE id = ?",
+            (run_id,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            suggested = json.loads(row[1] or "{}")
+        except ValueError:
+            suggested = {}
+        final_dict = final_data if isinstance(final_data, dict) else {}
+        compare_keys = ("date", "amount", "partner", "vendor", "bizNo", "summary", "item", "category", "account", "evidence", "kind", "text", "dueDate")
+        edited = []
+        for k in compare_keys:
+            if k in final_dict:
+                sv = suggested.get(k)
+                if sv is None and k == "vendor":
+                    sv = suggested.get("partner")
+                if sv is None and k == "item":
+                    sv = suggested.get("summary")
+                if sv is not None and str(sv).strip() != str(final_dict.get(k) or "").strip():
+                    edited.append(k)
+        next_status = "edited_accepted" if edited else "accepted"
+        now = time.time()
+        db.execute(
+            "UPDATE ai_audit_logs SET target_type = ?, target_id = ?, final_json = ?, edited_fields = ?, "
+            "human_verified = 1, verified_by = ?, verified_at = ?, status = ? WHERE id = ?",
+            (
+                str(target_type or ""), str(target_id or ""),
+                json.dumps(final_dict, ensure_ascii=False),
+                json.dumps(edited, ensure_ascii=False),
+                member_id, now, next_status, run_id,
+            ),
+        )
+    return {"runId": run_id, "status": next_status, "editedFields": edited, "humanVerified": True, "verifiedBy": member_id, "verifiedAt": now}
+
+
+def list_ai_audit(limit=50, feature=""):
+    lim = max(1, min(200, int(limit or 50)))
+    with connect() as db:
+        if feature:
+            rows = db.execute(
+                "SELECT id, created_at, member_id, member_name, member_role, feature, provider, target_type, target_id, "
+                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status "
+                "FROM ai_audit_logs WHERE feature = ? ORDER BY created_at DESC LIMIT ?",
+                (feature, lim),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT id, created_at, member_id, member_name, member_role, feature, provider, target_type, target_id, "
+                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status "
+                "FROM ai_audit_logs ORDER BY created_at DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        stats_row = db.execute(
+            "SELECT COUNT(*), SUM(human_verified), "
+            "SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN status = 'blocked_quota' THEN 1 ELSE 0 END) FROM ai_audit_logs"
+        ).fetchone()
+    logs = []
+    for r in rows:
+        try:
+            edited = json.loads(r[11] or "[]")
+        except ValueError:
+            edited = []
+        logs.append({
+            "id": r[0], "createdAt": r[1], "memberId": r[2], "memberName": r[3], "memberRole": r[4],
+            "feature": r[5], "provider": r[6], "targetType": r[7], "targetId": r[8],
+            "attachmentId": r[9], "inputSummary": r[10], "editedFields": edited,
+            "humanVerified": bool(r[12]), "verifiedBy": r[13], "verifiedAt": r[14], "status": r[15],
+        })
+    return {
+        "logs": logs,
+        "stats": {
+            "totalRuns": int(stats_row[0] or 0),
+            "verifiedCount": int(stats_row[1] or 0),
+            "zeroEditCount": int(stats_row[2] or 0),
+            "blockedQuotaCount": int(stats_row[3] or 0),
+        },
+        "quota": ai_quota_status(),
+    }
 
 
 def rate_limited(ip):
@@ -653,10 +1091,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def read_json(self):
+    def read_json(self, max_bytes=64 * 1024):
         length = int(self.headers.get("Content-Length") or 0)
-        if length > 64 * 1024:
-            return {}
+        if length > max_bytes:
+            return None
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
         except ValueError:
@@ -673,7 +1111,7 @@ class Handler(SimpleHTTPRequestHandler):
     @staticmethod
     def blocked(path):
         path = os.path.normpath(unquote(path)).replace("\\", "/")
-        if path.startswith("/."):
+        if path.startswith("/.") or path.endswith(".py"):
             return True
         return any(path == p or path.startswith(p + "/") for p in BLOCKED_PREFIXES if p != "/.")
 
@@ -760,7 +1198,19 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/me":
                 return self.send_json(HTTPStatus.OK, {"memberId": member_id, "username": all_usernames().get(member_id, "")})
             if path == "/api/store":
-                return self.send_json(HTTPStatus.OK, load_store())
+                return self.send_json(HTTPStatus.OK, load_store_for(member_id))
+            if path == "/api/ai/status":
+                return self.send_json(HTTPStatus.OK, ai_quota_status())
+            if path == "/api/ai/audit":
+                if (member_of(member_id) or {}).get("role") not in ("master", "admin"):
+                    return self.send_json(HTTPStatus.FORBIDDEN, {"error": "AI 감사 로그는 마스터·관리자만 열람할 수 있습니다."})
+                qs = parse_qs(urlsplit(self.path).query)
+                lim = (qs.get("limit") or ["50"])[0]
+                feat = (qs.get("feature") or [""])[0]
+                return self.send_json(HTTPStatus.OK, list_ai_audit(limit=lim, feature=feat))
+            if path.startswith("/api/attachments/"):
+                att_id = unquote(path[len("/api/attachments/"):]).strip("/")
+                return self.handle_attachment_get(att_id, member_id)
             if path == "/api/accounts":
                 me = member_of(member_id)
                 if me.get("role") not in ("master", "admin"):
@@ -789,11 +1239,251 @@ class Handler(SimpleHTTPRequestHandler):
             return
         super().do_HEAD()
 
-    # ---------- POST: 로그인 · 로그아웃 · 최초 설정 ----------
+    def handle_attachment_get(self, att_id, member_id):
+        att = get_attachment(att_id)
+        if not att:
+            return self.send_json(HTTPStatus.NOT_FOUND, {"error": "첨부파일을 찾을 수 없습니다."})
+        if not can_access_menu(member_id, att["scope"]):
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "이 첨부파일을 열람할 권한이 없습니다."})
+        try:
+            raw = read_attachment_bytes(att)
+        except OSError:
+            return self.send_json(HTTPStatus.NOT_FOUND, {"error": "첨부파일 원본이 없습니다."})
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", att["contentType"])
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Disposition", "inline; filename*=UTF-8''" + quote(att["filename"]))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def handle_attachment_upload(self, body, member_id):
+        scope = str(body.get("scope") or "receipt").strip()
+        if scope not in ("cost", "receipt"):
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "첨부 범위는 cost 또는 receipt여야 합니다."})
+        if not can_access_menu(member_id, scope):
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "해당 메뉴에 첨부파일을 올릴 권한이 없습니다."})
+        b64 = str(body.get("dataBase64") or "").strip()
+        if "," in b64 and b64.startswith("data:"):
+            b64 = b64.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(b64, validate=True)
+        except (ValueError, TypeError):
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 인코딩이 올바르지 않습니다."})
+        try:
+            meta = save_attachment(member_id, scope, body.get("filename"), body.get("contentType"), raw)
+        except ValueError as exc:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        return self.send_json(HTTPStatus.OK, meta)
+
+    def handle_ai_ocr_draft(self, body, member_id):
+        scope = str(body.get("scope") or "receipt").strip()
+        if scope not in ("cost", "receipt"):
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "추출 범위는 cost 또는 receipt여야 합니다."})
+        if not can_access_menu(member_id, scope):
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "해당 메뉴에 접근할 권한이 없습니다."})
+        quota = ai_quota_status()
+        if quota["exceeded"]:
+            record_ai_audit(member_id, "ocr_draft", quota["provider"], input_summary=str(body.get("filename") or body.get("attachmentId") or ""), status="blocked_quota")
+            return self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {
+                "error": "이번 달 AI 호출 한도(%d회)를 모두 사용했습니다. 다음 달 %s에 초기화됩니다. 파일 첨부와 수기 입력은 계속 이용할 수 있습니다." % (quota["limit"], quota["resetAt"]),
+                "quota": quota,
+            })
+
+        att_meta = None
+        if body.get("attachmentId"):
+            att_meta = get_attachment(str(body.get("attachmentId")))
+            if not att_meta:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "첨부파일을 찾을 수 없습니다."})
+            if not can_access_menu(member_id, att_meta["scope"]):
+                return self.send_json(HTTPStatus.FORBIDDEN, {"error": "이 첨부파일에 접근할 권한이 없습니다."})
+            try:
+                raw = read_attachment_bytes(att_meta)
+            except OSError:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "첨부파일 원본을 읽을 수 없습니다."})
+            filename, content_type = att_meta["filename"], att_meta["contentType"]
+        else:
+            b64 = str(body.get("dataBase64") or "").strip()
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(b64, validate=True)
+            except (ValueError, TypeError):
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "파일 인코딩이 올바르지 않습니다."})
+            try:
+                att_meta = save_attachment(member_id, scope, body.get("filename"), body.get("contentType"), raw)
+            except ValueError as exc:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            filename, content_type = att_meta["filename"], att_meta["contentType"]
+
+        settings = get_ai_settings()
+        extractor = ai_service.get_document_extractor(external_consent=settings["externalConsent"])
+        try:
+            draft = extractor.extract(filename, raw, content_type, scope=scope)
+        except Exception as exc:
+            return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": "AI 초안 추출에 실패했습니다: " + str(exc)[:160]})
+
+        biz_check = None
+        biz_no = re.sub(r"\D", "", str(draft.get("bizNo") or ""))
+        gov_key = data_go_kr_key()
+        if BIZ_NO_RE.match(biz_no) and gov_key:
+            try:
+                biz_check = lookup_business(biz_no, gov_key)
+            except Exception:
+                biz_check = None
+
+        run_id = record_ai_audit(
+            member_id, "ocr_draft", draft.get("provider", "mock"),
+            input_summary="scope=%s file=%s" % (scope, filename),
+            suggested=draft,
+            target_type="expense" if scope == "cost" else "voucher",
+            attachment_id=att_meta["id"],
+            status="suggested",
+        )
+        return self.send_json(HTTPStatus.OK, {
+            "aiRunId": run_id,
+            "attachmentId": att_meta["id"],
+            "attachmentName": filename,
+            "attachmentUrl": "/api/attachments/" + att_meta["id"],
+            "provider": draft.get("provider", "mock"),
+            "isMock": bool(draft.get("isMock", True)),
+            "draft": draft,
+            "bizCheck": biz_check,
+            "quota": ai_quota_status(),
+        })
+
+    def handle_ai_precheck(self, body, member_id):
+        scope = str(body.get("scope") or "all").strip()
+        if scope not in ("all", "receipt", "cost"):
+            scope = "all"
+        can_receipt = can_access_menu(member_id, "receipt")
+        can_cost = can_access_menu(member_id, "cost")
+        if scope == "cost" and not can_cost:
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "비용관리 점검 권한이 없습니다."})
+        if scope == "receipt" and not can_receipt:
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "전표관리 점검 권한이 없습니다."})
+
+        receipts = []
+        if can_receipt and scope in ("all", "receipt"):
+            entry = get_entry(RECEIPTS_KEY)
+            receipts = _json_list(entry["value"] if entry else "")
+        cost_data = None
+        if can_cost and scope in ("all", "cost"):
+            entry = get_entry(COST_KEY)
+            if entry:
+                try:
+                    cost_data = json.loads(entry["value"])
+                except ValueError:
+                    cost_data = None
+        result = ai_service.run_precheck(
+            receipts=receipts,
+            cost_data=cost_data,
+            can_access_cost=can_cost,
+            scope=scope,
+            draft=body.get("draft") if isinstance(body.get("draft"), dict) else None,
+        )
+        checked_scopes = []
+        if can_receipt and scope in ("all", "receipt"):
+            checked_scopes.append("receipt")
+        if can_cost and scope in ("all", "cost"):
+            checked_scopes.append("cost")
+        result["checkedScopes"] = checked_scopes
+        return self.send_json(HTTPStatus.OK, result)
+
+    def handle_ai_extract_todo(self, body, member_id):
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "추출할 텍스트를 입력하세요."})
+        quota = ai_quota_status()
+        if quota["exceeded"]:
+            record_ai_audit(member_id, "extract_todo", quota["provider"], input_summary=text[:120], status="blocked_quota")
+            return self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {
+                "error": "이번 달 AI 호출 한도(%d회)를 모두 사용했습니다. 수기로 할 일을 추가할 수 있습니다." % quota["limit"],
+                "quota": quota,
+            })
+        today = date.today()
+        holiday_days = []
+        for y in (today.year, today.year + 1):
+            cached = read_holiday_cache(y)
+            if cached and isinstance(cached.get("days"), list):
+                holiday_days.extend(cached["days"])
+        active = [m for m in members_list() if m.get("active") is not False]
+        draft = ai_service.extract_todo_draft(
+            text=text,
+            active_members=active,
+            holiday_days=holiday_days,
+            today_str=str(body.get("today") or today.isoformat()),
+            requester=str(body.get("requester") or ""),
+        )
+        run_id = record_ai_audit(
+            member_id, "extract_todo", draft.get("provider", "mock"),
+            input_summary=text[:160],
+            suggested=draft,
+            target_type="todo",
+            status="suggested",
+        )
+        return self.send_json(HTTPStatus.OK, {"aiRunId": run_id, "draft": draft, "quota": ai_quota_status()})
+
+    def handle_ai_settings_update(self, body, member_id):
+        if (member_of(member_id) or {}).get("role") != "master":
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "구독 플랜과 AI 정책은 마스터만 변경할 수 있습니다."})
+        plan = body.get("plan")
+        if plan is not None and plan not in PLAN_LIMITS:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "지원하지 않는 플랜입니다."})
+        limit = body.get("monthlyLimit")
+        if limit is not None:
+            try:
+                limit = int(limit)
+            except (TypeError, ValueError):
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "월 한도는 숫자로 입력해 주세요."})
+        consent = body.get("externalConsent")
+        update_ai_settings(plan=plan, monthly_limit=limit, external_consent=consent)
+        return self.send_json(HTTPStatus.OK, {"ok": True, "quota": ai_quota_status()})
+
+    # ---------- POST: 로그인 · 로그아웃 · 최초 설정 · AI ----------
     def do_POST(self):
         path = urlsplit(self.path).path
         ip = self.client_address[0]
-        body = self.read_json()
+        max_bytes = 8 * 1024 * 1024 if path in ("/api/attachments", "/api/ai/ocr-draft") else 64 * 1024
+        body = self.read_json(max_bytes=max_bytes)
+        if body is None:
+            return self.send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "요청 크기가 허용 한도를 초과했습니다."})
+        if path == "/api/attachments":
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            return self.handle_attachment_upload(body, member_id)
+        if path == "/api/ai/ocr-draft":
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            return self.handle_ai_ocr_draft(body, member_id)
+        if path == "/api/ai/precheck":
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            return self.handle_ai_precheck(body, member_id)
+        if path == "/api/ai/extract-todo":
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            return self.handle_ai_extract_todo(body, member_id)
+        if path == "/api/ai/settings":
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            return self.handle_ai_settings_update(body, member_id)
+        if path.startswith("/api/ai/audit/") and path.endswith("/confirm"):
+            member_id = self.require_login()
+            if member_id is None:
+                return
+            parts = path.split("/")
+            if len(parts) != 6:
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            confirmed = confirm_ai_audit(parts[4], member_id, body.get("targetType"), body.get("targetId"), body.get("finalData"))
+            if not confirmed:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "AI 감사 로그를 찾을 수 없습니다."})
+            return self.send_json(HTTPStatus.OK, confirmed)
         if path == "/api/business/status":
             if self.require_login() is None:
                 return
@@ -1065,8 +1755,9 @@ class Handler(SimpleHTTPRequestHandler):
         if length > MAX_BODY:
             return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         value = self.rfile.read(length).decode("utf-8")
-        if not may_write(member_id, key, value):
-            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "이 정보를 수정할 권한이 없습니다."})
+        allowed, reason = check_write_permission(member_id, key, value)
+        if not allowed:
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": reason or "이 정보를 수정할 권한이 없습니다."})
         base = self.headers.get("X-Base-Version")
         with lock:
             current = get_entry(key)
@@ -1095,8 +1786,9 @@ class Handler(SimpleHTTPRequestHandler):
         member_id = self.require_login()
         if member_id is None:
             return
-        if (key in MASTER_ONLY_KEYS + (MEMBERS_KEY,) or key.startswith(PROFILE_PREFIX)) and not may_write(member_id, key, None):
-            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "이 정보를 삭제할 권한이 없습니다."})
+        allowed, reason = check_write_permission(member_id, key, None)
+        if not allowed:
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": reason or "이 정보를 삭제할 권한이 없습니다."})
         with lock:
             delete_entry(key)
         self.send_json(HTTPStatus.OK, {"ok": True})

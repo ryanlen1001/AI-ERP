@@ -140,6 +140,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn-ghost spacer" id="d-delete" data-manager-only>삭제</button>
+                <button type="button" class="btn-secondary" id="d-create-voucher">매출전표 초안 만들기</button>
                 <button type="button" class="btn-secondary" id="d-edit">수정</button>
                 <button type="button" class="btn-primary" id="d-next"></button>
             </div>
@@ -168,6 +169,7 @@
     <script src="../members.js"></script>
     <script src="../integrations.js"></script>
     <script src="../shell.js"></script>
+    <script src="../ai-client.js"></script>
     <script src="../ui-kit.js"></script>
     <script>
     (function () {
@@ -634,6 +636,7 @@
                 ["수주일", esc(p.orderDate)], ["마감일", dueCell(p)], ["계약 금액", U.won(p.amount) + "원"],
                 ["진행상태", '<span class="st ' + STATUS[p.status].cls + '">' + STATUS[p.status].label + "</span>"],
                 ["진행률", progressBar(p)],
+                ["연계 매출전표", p.linkedReceiptNo ? '<a class="ai-evidence-link" href="../receipt/receipt.html?q=' + encodeURIComponent(p.linkedReceiptNo) + '">' + esc(p.linkedReceiptNo) + ' 보기 →</a>' : "미생성"],
                 ["메모", esc(p.memo || "—")]
             ];
             document.getElementById("detail-grid").innerHTML = fields.map(function (f) { return "<dt>" + f[0] + "</dt><dd>" + f[1] + "</dd>"; }).join("");
@@ -644,9 +647,35 @@
             var nextBtn = document.getElementById("d-next");
             nextBtn.hidden = !next;
             if (next) nextBtn.textContent = STATUS[next].label + "(으)로 변경";
+            var voucherBtn = document.getElementById("d-create-voucher");
+            voucherBtn.hidden = p.status === "cancel" || !GW.canAccess("receipt");
+            voucherBtn.textContent = p.linkedReceiptNo ? "매출전표 추가 초안" : "매출전표 초안 만들기";
             document.getElementById("d-delete").hidden = !isManager;
             U.openModal(detailModal);
         }
+        document.getElementById("d-create-voucher").addEventListener("click", function () {
+            var p = byId(detailId);
+            if (!p) return;
+            if (p.linkedReceiptNo && !window.confirm("이미 연계된 매출전표(" + p.linkedReceiptNo + ")가 있습니다. 분할 청구 등 추가 초안을 만들까요?")) return;
+            GWAI.setPendingDraft("receipt", {
+                sourceType: "project",
+                linkedProjectId: p.id,
+                linkedProjectNo: p.no,
+                date: U.today(),
+                kind: "sales",
+                account: "용역매출",
+                partner: p.partner,
+                bizNo: p.bizNo || "",
+                bizStatus: p.bizStatus || "",
+                bizStatusName: p.bizStatusName || "",
+                bizTaxType: p.bizTaxType || "",
+                bizEnd: p.bizEnd || "",
+                summary: (p.name + " 매출 (" + p.no + ")").slice(0, 60),
+                amount: p.amount,
+                memo: "프로젝트 " + p.no + " 연계 초안"
+            });
+            location.href = "../receipt/receipt.html?draft=1";
+        });
         document.getElementById("d-next").addEventListener("click", function () {
             var p = byId(detailId);
             U.closeModal(detailModal);

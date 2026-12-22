@@ -2068,3 +2068,35 @@ button.pj-kpi:focus-visible, .pj-leg:focus-visible { outline: 2px solid var(--pr
 .pj-list-head > .tabs { flex: 1; min-width: 0; padding: 0; border-bottom: none; }
 .pj-list-head .tab { height: 48px; }
 .pj-list-actions { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0; margin: 0; flex-shrink: 0; }
+
+/* AI ERP MVP 최소 UI 컴포넌트 (디자인 에이전트 고도화 전 기본 스타일) */
+.ai-draft-box { padding: 10px 12px; border: 1px solid var(--accent-border); border-radius: var(--radius); background: var(--accent-soft); display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.ai-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.ai-draft-head strong { color: var(--primary); }
+.ai-draft-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-draft-row input[type="file"] { flex: 1; min-width: 180px; font-size: 11px; }
+.ai-draft-status { margin: 0; font-size: 10.5px; color: var(--ink-soft); }
+.ai-draft-status.is-error { color: var(--danger); }
+.ai-draft-status.is-ok { color: var(--success); }
+.ai-link-banner { padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--info-soft); color: var(--foreground); font-size: 10.8px; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-precheck-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--warning-soft); font-size: 11px; }
+.ai-precheck-bar.is-clean { background: var(--success-soft); }
+.ai-precheck-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-precheck-card { padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); margin-top: 12px; font-size: 10.8px; }
+.ai-precheck-card.is-clean { background: var(--success-soft); border-color: rgba(22, 163, 74, 0.25); display: flex; gap: 8px; align-items: center; }
+.ai-precheck-card.is-warn { background: var(--warning-soft); border-color: rgba(217, 119, 6, 0.3); }
+.ai-precheck-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.ai-precheck-head span { color: var(--muted-strong); font-size: 10px; }
+.ai-precheck-list { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.ai-sev-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 650; }
+.ai-sev-pill.is-danger { background: var(--danger-soft); color: var(--danger); }
+.ai-sev-pill.is-warning { background: #fde68a; color: #92400e; }
+.ai-sev-pill.is-info { background: var(--info-soft); color: var(--info); }
+.ai-badge { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; font-size: 9.8px; font-weight: 600; margin-left: 4px; vertical-align: middle; }
+.ai-badge.is-warn { background: var(--warning-soft); color: #92400e; }
+.ai-badge.is-danger { background: var(--danger-soft); color: var(--danger); }
+.ai-badge.is-link { background: var(--info-soft); color: var(--info); text-decoration: none; }
+.ai-badge.is-ai { background: var(--accent-soft); color: var(--primary); }
+.ai-evidence-link { color: var(--primary); font-weight: 600; text-decoration: underline; }
+.ai-extract-btn { border: 1px solid var(--border-strong); background: var(--card); color: var(--ink-soft); border-radius: 6px; padding: 1px 6px; font-size: 9.5px; cursor: pointer; margin-left: 6px; }
+.ai-extract-btn:hover { border-color: var(--primary); color: var(--primary); }

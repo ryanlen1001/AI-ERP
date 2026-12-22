@@ -259,6 +259,19 @@
             </div>
             <form id="cost-form" autocomplete="off">
                 <div class="modal-body cost-popup-body">
+                    <div class="ai-link-banner" id="f-link-banner" hidden></div>
+                    <div class="ai-draft-box" id="f-ocr-box">
+                        <div class="ai-draft-head">
+                            <strong>증빙 첨부 &amp; AI 초안 채우기</strong>
+                            <span class="muted" id="f-ocr-quota">영수증·세금계산서(JPG/PNG/PDF, 최대 5MB)</span>
+                        </div>
+                        <div class="ai-draft-row">
+                            <input type="file" id="f-file" accept="image/*,.pdf,.txt" aria-label="증빙 파일 첨부">
+                            <button type="button" class="btn-secondary" id="f-ocr-btn">AI 초안 채우기</button>
+                            <a class="ai-evidence-link" id="f-att-link" target="_blank" rel="noopener" hidden>첨부 보기</a>
+                        </div>
+                        <p class="ai-draft-status" id="f-ocr-status" hidden></p>
+                    </div>
                     <div class="cost-form">
                         <div class="cost-form-row">
                             <label class="cost-field">
@@ -405,6 +418,7 @@
     <script src="../members.js"></script>
     <script src="../integrations.js"></script>
     <script src="../shell.js"></script>
+    <script src="../ai-client.js"></script>
     <script>
     (function () {
         if (!GW.guardPage("cost", "../index.html")) return;
@@ -742,6 +756,101 @@
         // ---------- 지출 추가/수정 ----------
         var editingId = null;
         var planLink = null;
+        var precheckState = { alerts: [], byTarget: {}, summary: {} };
+        var expDraftMeta = { attachmentId: "", attachmentName: "", linkedReceiptId: "", linkedReceiptNo: "", aiMeta: null };
+        var fFile = document.getElementById("f-file");
+        var fOcrBtn = document.getElementById("f-ocr-btn");
+        var fOcrStatus = document.getElementById("f-ocr-status");
+        var fAttLink = document.getElementById("f-att-link");
+        var fLinkBanner = document.getElementById("f-link-banner");
+        function showCostOcrStatus(text, tone) {
+            fOcrStatus.hidden = !text;
+            fOcrStatus.textContent = text || "";
+            fOcrStatus.className = "ai-draft-status" + (tone ? " is-" + tone : "");
+        }
+        function syncCostAttLink() {
+            if (expDraftMeta.attachmentId) {
+                fAttLink.hidden = false;
+                fAttLink.href = GWAI.attachmentUrl(expDraftMeta.attachmentId);
+                fAttLink.textContent = "첨부 보기 (" + (expDraftMeta.attachmentName || "증빙") + ")";
+            } else {
+                fAttLink.hidden = true;
+            }
+        }
+        function syncCostLinkBanner() {
+            if (expDraftMeta.linkedReceiptNo) {
+                fLinkBanner.hidden = false;
+                fLinkBanner.textContent = "승인 전표 " + expDraftMeta.linkedReceiptNo + "에서 반영되는 지출 초안입니다. 확인 후 저장하세요.";
+            } else {
+                fLinkBanner.hidden = true;
+            }
+        }
+        function alertsOfExpense(id) {
+            return (precheckState.byTarget && precheckState.byTarget["expense:" + id]) || [];
+        }
+        function refreshCostPrecheck() {
+            if (!window.GWAI) return;
+            GWAI.precheck("cost").then(function (res) {
+                if (res && res.ok && res.data) {
+                    precheckState = res.data;
+                    renderLedger();
+                }
+            });
+        }
+        fOcrBtn.addEventListener("click", function () {
+            var file = fFile.files && fFile.files[0];
+            if (!file) { showCostOcrStatus("먼저 증빙 파일(영수증 이미지 또는 세금계산서 PDF)을 선택하세요.", "error"); return; }
+            fOcrBtn.disabled = true;
+            showCostOcrStatus("증빙을 분석해 초안을 채우는 중…", "");
+            GWAI.ocrDraft(file, "cost").then(function (res) {
+                fOcrBtn.disabled = false;
+                if (!res.ok) {
+                    showCostOcrStatus((res.data && res.data.error) || "AI 초안 추출에 실패했습니다.", "error");
+                    return;
+                }
+                var d = res.data.draft || {};
+                expDraftMeta.attachmentId = res.data.attachmentId || "";
+                expDraftMeta.attachmentName = res.data.attachmentName || file.name;
+                expDraftMeta.aiMeta = { aiRunId: res.data.aiRunId, provider: res.data.provider || "mock", confidence: d.confidence || 0 };
+                syncCostAttLink();
+                if (d.date) fDate.value = d.date;
+                if (d.amount) fAmount.value = Number(d.amount).toLocaleString("ko-KR");
+                if (d.summary) fItem.value = d.summary;
+                if (d.category) fCategory.value = d.category;
+                if (d.partner) fVendor.value = d.partner;
+                if (d.evidence) fEvidence.value = d.evidence;
+                if (d.kind) fKind.value = d.kind;
+                if (d.bizNo && biz) {
+                    var bc = res.data.bizCheck;
+                    biz.fill(bc ? {
+                        bizNo: bc.b_no || d.bizNo, bizStatus: bc.statusCode || "", bizStatusName: bc.status || "",
+                        bizTaxType: bc.taxType || "", bizEnd: bc.endDate || "", bizCheckedAt: todayIso()
+                    } : { bizNo: d.bizNo });
+                }
+                updateFormHint();
+                var pct = Math.round((d.confidence || 0) * 100);
+                var modeLabel = res.data.isMock ? "시뮬레이션(Mock)" : "AI";
+                showCostOcrStatus(modeLabel + " 초안 적용 완료 (신뢰도 " + pct + "%). " + (d.warnings || []).join(" "), "ok");
+                if (res.data.quota) {
+                    document.getElementById("f-ocr-quota").textContent = "이번 달 AI 잔여 " + res.data.quota.remaining + "/" + res.data.quota.limit + "회";
+                }
+            }).catch(function () {
+                fOcrBtn.disabled = false;
+                showCostOcrStatus("서버에 연결할 수 없습니다.", "error");
+            });
+        });
+        function syncReceiptBackLink(expense) {
+            if (!expense.linkedReceiptId || !GW.canAccess("receipt")) return;
+            try {
+                var raw = localStorage.getItem(GW.PREFIX + "receipts");
+                var list = raw ? JSON.parse(raw) : [];
+                var target = list.filter(function (v) { return v.id === expense.linkedReceiptId; })[0];
+                if (target) {
+                    target.linkedExpenseId = expense.id;
+                    localStorage.setItem(GW.PREFIX + "receipts", JSON.stringify(list));
+                }
+            } catch (e) {}
+        }
         function openExpense() { expenseModal.hidden = false; }
         function closeExpense() {
             expenseModal.hidden = true;
@@ -772,14 +881,28 @@
                     method: fMethod.value,
                     evidence: fEvidence.value,
                     kind: fKind.value,
-                    memo: fMemo.value.trim()
+                    memo: fMemo.value.trim(),
+                    attachmentId: expDraftMeta.attachmentId || "",
+                    attachmentName: expDraftMeta.attachmentName || "",
+                    linkedReceiptId: expDraftMeta.linkedReceiptId || "",
+                    linkedReceiptNo: expDraftMeta.linkedReceiptNo || ""
                 };
+                if (expDraftMeta.aiMeta && expDraftMeta.aiMeta.aiRunId) {
+                    var me = GW.getCurrent();
+                    data.aiMeta = Object.assign({}, expDraftMeta.aiMeta, {
+                        humanVerified: true,
+                        verifiedBy: me ? me.id : "",
+                        verifiedAt: new Date().toISOString()
+                    });
+                }
                 GW.applyBiz(data, rec);
+                var savedExp = null;
                 if (editingId) {
                     var target = state.expenses.filter(function (x) { return x.id === editingId; })[0];
                     if (target) {
                         Object.assign(target, data);
                         if (data.method !== "personal") target.settled = false;
+                        savedExp = target;
                     }
                     showToast("수정했습니다.");
                     closeExpense();
@@ -789,6 +912,7 @@
                     data.createdAt = Date.now();
                     if (planLink) data.planId = planLink.id;
                     state.expenses.push(data);
+                    savedExp = data;
                     showToast(data.item + " " + won(amount) + " 추가됨" + (planLink ? " · 산정표 집행 반영" : ""));
                     if (planLink || !more) {
                         closeExpense();
@@ -797,13 +921,25 @@
                         fItem.value = "";
                         fVendor.value = "";
                         fMemo.value = "";
+                        fFile.value = "";
+                        expDraftMeta = { attachmentId: "", attachmentName: "", linkedReceiptId: "", linkedReceiptNo: "", aiMeta: null };
+                        syncCostAttLink();
+                        syncCostLinkBanner();
+                        showCostOcrStatus("", "");
                         if (biz) biz.fill(null);
                         fItem.focus();
                         updateFormHint();
                     }
                 }
                 save();
+                if (savedExp) {
+                    syncReceiptBackLink(savedExp);
+                    if (savedExp.aiMeta && savedExp.aiMeta.aiRunId) {
+                        GWAI.confirmAudit(savedExp.aiMeta.aiRunId, "expense", savedExp.id, savedExp);
+                    }
+                }
                 render();
+                refreshCostPrecheck();
             });
         });
 
@@ -821,6 +957,17 @@
             fEvidence.value = e.evidence;
             fKind.value = kindOf(e);
             fMemo.value = e.memo || "";
+            fFile.value = "";
+            expDraftMeta = {
+                attachmentId: e.attachmentId || "",
+                attachmentName: e.attachmentName || "",
+                linkedReceiptId: e.linkedReceiptId || "",
+                linkedReceiptNo: e.linkedReceiptNo || "",
+                aiMeta: e.aiMeta || null
+            };
+            syncCostAttLink();
+            syncCostLinkBanner();
+            showCostOcrStatus("", "");
             planLink = null;
             fSubmit.textContent = "수정 저장";
             fMore.hidden = true;
@@ -836,6 +983,11 @@
             fItem.value = "";
             fVendor.value = "";
             fMemo.value = "";
+            fFile.value = "";
+            expDraftMeta = { attachmentId: "", attachmentName: "", linkedReceiptId: "", linkedReceiptNo: "", aiMeta: null };
+            syncCostAttLink();
+            syncCostLinkBanner();
+            showCostOcrStatus("", "");
             if (biz) biz.fill(null);
             fSubmit.textContent = "추가";
             fMore.hidden = false;
@@ -1674,19 +1826,56 @@
                 }
                 var evClass = e.evidence === "none" ? "is-missing" : isQualified(e) ? "" : "is-weak";
                 var kind = kindOf(e);
+                var eAlerts = alertsOfExpense(e.id);
+                var hasDanger = eAlerts.some(function (a) { return a.severity === "danger"; });
+                var badges = "";
+                if (eAlerts.length) badges += '<span class="ai-badge ' + (hasDanger ? "is-danger" : "is-warn") + '" title="' + escapeHtml(eAlerts.map(function (a) { return a.title + ": " + a.reason; }).join(" / ")) + '">⚠ ' + eAlerts.length + "</span>";
+                if (e.attachmentId) badges += ' <a class="ai-badge is-link" target="_blank" rel="noopener" href="' + GWAI.attachmentUrl(e.attachmentId) + '" title="' + escapeHtml(e.attachmentName || "증빙") + '">증빙</a>';
+                if (e.aiMeta && e.aiMeta.aiRunId) badges += '<span class="ai-badge is-ai" title="AI 초안 · 사람 확인 완료">AI</span>';
+                var voucherAction = e.linkedReceiptNo
+                    ? '<a class="cost-link-btn" href="../receipt/receipt.html?q=' + encodeURIComponent(e.linkedReceiptNo) + '">' + escapeHtml(e.linkedReceiptNo) + "</a>"
+                    : (GW.canAccess("receipt") ? '<button type="button" class="cost-link-btn" data-to-voucher="' + e.id + '">전표 초안</button>' : "");
                 return '<tr data-id="' + e.id + '">' +
                     '<td class="cost-td-date">' + escapeHtml(e.date.slice(2).replace(/-/g, ".")) + "</td>" +
                     '<td><span class="cost-cat-tag">' + escapeHtml(labelOf(CATEGORIES, e.category)) + "</span>" +
                     (kind !== "op" ? ' <span class="cost-kind-tag is-' + kind + '">' + KIND_SHORT[kind] + "</span>" : "") + "</td>" +
-                    '<td class="cost-td-item"><span>' + escapeHtml(e.item) + "</span>" +
+                    '<td class="cost-td-item"><span>' + escapeHtml(e.item) + badges + "</span>" +
                     (e.vendor || e.memo || e.bizStatus ? "<small>" + escapeHtml([e.vendor, e.memo].filter(Boolean).join(" · ")) + GW.bizBadge(e.bizStatus, e.bizStatusName) + "</small>" : "") + "</td>" +
                     "<td>" + methodHtml + "</td>" +
                     '<td><span class="cost-ev ' + evClass + '">' + escapeHtml(labelOf(EVIDENCES, e.evidence)) + "</span></td>" +
                     '<td class="num">' + won(e.amount) + "</td>" +
                     '<td class="cost-td-actions">' +
+                    voucherAction +
                     '<button type="button" class="cost-link-btn" data-edit="' + e.id + '">수정</button>' +
                     '<button type="button" class="cost-link-btn is-danger" data-del="' + e.id + '">삭제</button></td></tr>';
             }).join("");
+            tbody.querySelectorAll("[data-to-voucher]").forEach(function (b) {
+                b.addEventListener("click", function () {
+                    var e = state.expenses.filter(function (x) { return x.id === b.dataset.toVoucher; })[0];
+                    if (!e) return;
+                    var mapped = GWAI.CATEGORY_TO_VOUCHER[e.category] || { kind: "general", account: "기타" };
+                    GWAI.setPendingDraft("receipt", {
+                        sourceType: "expense",
+                        linkedExpenseId: e.id,
+                        date: e.date,
+                        kind: mapped.kind,
+                        account: mapped.account,
+                        partner: e.vendor || "",
+                        bizNo: e.bizNo || "",
+                        bizStatus: e.bizStatus || "",
+                        bizStatusName: e.bizStatusName || "",
+                        bizTaxType: e.bizTaxType || "",
+                        bizEnd: e.bizEnd || "",
+                        summary: e.item,
+                        amount: e.amount,
+                        evidence: e.evidence || "",
+                        attachmentId: e.attachmentId || "",
+                        attachmentName: e.attachmentName || "",
+                        memo: e.memo || ("비용관리 지출 연계 (" + labelOf(CATEGORIES, e.category) + ")")
+                    });
+                    location.href = "../receipt/receipt.html?draft=1";
+                });
+            });
             tbody.querySelectorAll("[data-edit]").forEach(function (b) { b.addEventListener("click", function () { startEdit(b.dataset.edit); }); });
             tbody.querySelectorAll("[data-del]").forEach(function (b) { b.addEventListener("click", function () { deleteExpense(b.dataset.del); }); });
             tbody.querySelectorAll("[data-settle]").forEach(function (b) {
@@ -1822,14 +2011,45 @@
 
         updateFormHint();
         render();
+        refreshCostPrecheck();
 
-        // 통합 검색(⌘K)에서 지출을 골라 들어온 경우: 전체 기간에서 해당 내용 검색
-        var initialQuery = new URLSearchParams(location.search).get("q");
+        // 통합 검색(⌘K) 또는 승인 전표에서 비용 반영(?draft=1)으로 들어온 경우
+        var costParams = new URLSearchParams(location.search);
+        var initialQuery = costParams.get("q");
+        var hasCostDraft = costParams.get("draft");
         if (initialQuery) {
             fltMonth.value = "";
             fltSearch.value = initialQuery;
             renderLedger();
             history.replaceState(null, "", location.pathname);
+        }
+        if (hasCostDraft) {
+            history.replaceState(null, "", location.pathname);
+            var incoming = GWAI.consumePendingDraft("cost");
+            if (incoming) {
+                resetForm();
+                fDate.value = incoming.date || todayIso();
+                fAmount.value = incoming.amount ? Number(incoming.amount).toLocaleString("ko-KR") : "";
+                fItem.value = incoming.item || "";
+                fCategory.value = incoming.category || "etc";
+                fVendor.value = incoming.vendor || "";
+                fEvidence.value = incoming.evidence || "card";
+                fKind.value = ONCE_CATEGORIES.indexOf(fCategory.value) !== -1 ? "once" : "op";
+                fMemo.value = incoming.memo || "";
+                if (biz && incoming.bizNo) biz.fill(incoming);
+                expDraftMeta = {
+                    attachmentId: incoming.attachmentId || "",
+                    attachmentName: incoming.attachmentName || "",
+                    linkedReceiptId: incoming.linkedReceiptId || "",
+                    linkedReceiptNo: incoming.linkedReceiptNo || "",
+                    aiMeta: null
+                };
+                syncCostAttLink();
+                syncCostLinkBanner();
+                document.getElementById("cost-form-title").textContent = "승인 전표 비용 반영";
+                updateFormHint();
+                openExpense();
+            }
         }
     })();
     </script>
