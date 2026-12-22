@@ -135,7 +135,7 @@
                     </table>
                 </div>
 
-                <h2 class="admin-section-title" style="margin-top:24px">비밀번호 초기화 요청</h2>
+                <h2 class="admin-section-title admin-section-title-sp">비밀번호 초기화 요청</h2>
                 <p class="admin-help">로그인 화면에서 이름과 아이디가 일치해 접수된 요청입니다. <b>비밀번호 초기화</b>를 누르면 비밀번호가 초기 비밀번호 <b>1234</b>로 바뀌고, 본인이 다음 로그인 때 새 비밀번호를 설정합니다. 처리한 뒤 본인에게 알려 주세요.</p>
                 <div class="admin-table-wrap">
                     <table class="admin-table admin-table-signups">
@@ -159,8 +159,19 @@
 
             <!-- AI 감사·구독 -->
             <section class="admin-card" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
-                <h2 class="admin-section-title">구독 플랜 · 월 AI 호출 한도</h2>
-                <p class="admin-help" id="ai-quota-summary">서버에서 AI 사용 현황을 불러오는 중…</p>
+                <div class="ai-quota-panel">
+                    <div class="ai-quota-top">
+                        <h2 class="admin-section-title" style="margin:0">구독 플랜 · 월 AI 호출 한도</h2>
+                        <div class="ai-quota-badges">
+                            <span class="ai-plan-pill" id="ai-plan-badge">STARTER</span>
+                            <span class="ai-mode-pill" id="ai-mode-badge">Mock 시뮬레이션</span>
+                        </div>
+                    </div>
+                    <div class="ai-gauge-track" role="progressbar" aria-label="월간 AI 호출 사용률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="ai-gauge-track">
+                        <span class="ai-gauge-fill" id="ai-gauge-fill"></span>
+                    </div>
+                    <p class="admin-help" id="ai-quota-summary">서버에서 AI 사용 현황을 불러오는 중…</p>
+                </div>
                 <form class="admin-add-form" id="ai-settings-form" data-master-only autocomplete="off">
                     <select id="ai-plan" aria-label="구독 플랜">
                         <option value="free">Free / Trial (월 30회)</option>
@@ -171,8 +182,14 @@
                     <label class="cost-check"><input type="checkbox" id="ai-consent"> 외부 AI 처리 동의 (Zero Data Retention · PII 마스킹)</label>
                     <button type="submit" class="btn-primary">정책 저장</button>
                 </form>
-                <h2 class="admin-section-title" style="margin-top:20px">AI 감사 로그 (서버 기록)</h2>
-                <p class="admin-help" id="ai-audit-stats"></p>
+                <h2 class="admin-section-title admin-section-title-sp">AI 감사 로그 (서버 기록)</h2>
+                <div class="ai-audit-kpis" id="ai-audit-kpis">
+                    <div class="ai-audit-kpi"><span>누적 실행</span><strong id="ai-stat-total">0</strong></div>
+                    <div class="ai-audit-kpi"><span>사람 검증 완료</span><strong id="ai-stat-verified">0</strong></div>
+                    <div class="ai-audit-kpi"><span>무수정 확정</span><strong id="ai-stat-zero">0</strong></div>
+                    <div class="ai-audit-kpi"><span>한도 초과 차단</span><strong id="ai-stat-blocked">0</strong></div>
+                </div>
+                <p class="admin-help" id="ai-audit-stats" hidden></p>
                 <div class="admin-table-wrap">
                     <table class="admin-table">
                         <thead>
@@ -197,36 +214,36 @@
         <button type="button" class="app-toast-action" id="app-toast-action" hidden>실행취소</button>
     </div>
 
-    <dialog id="account-dialog" class="modal" style="padding:0;border:1px solid var(--border);border-radius:12px;max-width:400px;width:92vw">
-        <form id="account-dialog-form" method="dialog" class="modal-body" style="padding:22px">
-            <h3 id="account-dialog-title" style="margin:0 0 4px">로그인 계정</h3>
-            <p id="account-dialog-status" class="admin-help" style="margin:0 0 12px"></p>
+    <dialog id="account-dialog" class="gw-dialog">
+        <form id="account-dialog-form" method="dialog">
+            <h3 id="account-dialog-title">로그인 계정</h3>
+            <p id="account-dialog-status" class="gw-dialog-sub"></p>
             <label class="modal-label" for="account-dialog-user">아이디</label>
             <input type="text" class="modal-input" id="account-dialog-user" autocomplete="off" autocapitalize="none" required placeholder="3자 이상 (글자·숫자 . _ - @)">
-            <p class="admin-help" style="margin:8px 0 0">새 계정과 비밀번호 초기화는 초기 비밀번호 <b>1234</b>로 만들어지며, 직원이 첫 로그인 때 새 비밀번호를 직접 설정합니다. 직원이 정한 비밀번호는 관리자도 볼 수 없습니다.</p>
-            <p id="account-dialog-error" role="alert" style="color:var(--danger,#dc2626);font-size:13px;min-height:18px;margin:10px 0 0"></p>
-            <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+            <p class="admin-help">새 계정과 비밀번호 초기화는 초기 비밀번호 <b>1234</b>로 만들어지며, 직원이 첫 로그인 때 새 비밀번호를 직접 설정합니다. 직원이 정한 비밀번호는 관리자도 볼 수 없습니다.</p>
+            <p id="account-dialog-error" class="gw-dialog-error" role="alert"></p>
+            <div class="gw-dialog-footer">
                 <button type="button" class="btn-secondary btn-sm btn-sm-danger" id="account-dialog-reset">비밀번호 초기화(1234)</button>
                 <button type="button" class="btn-secondary btn-sm btn-sm-danger" id="account-dialog-remove">계정 삭제</button>
-                <span style="flex:1"></span>
+                <span class="spacer"></span>
                 <button type="button" class="btn-secondary" id="account-dialog-cancel">취소</button>
                 <button type="submit" class="btn-primary">저장</button>
             </div>
         </form>
     </dialog>
 
-    <dialog id="signup-dialog" class="modal" style="padding:0;border:1px solid var(--border);border-radius:12px;max-width:400px;width:92vw">
-        <form id="signup-dialog-form" method="dialog" class="modal-body" style="padding:22px">
-            <h3 style="margin:0 0 4px">가입 승인</h3>
-            <p id="signup-dialog-info" class="admin-help" style="margin:0 0 12px"></p>
+    <dialog id="signup-dialog" class="gw-dialog">
+        <form id="signup-dialog-form" method="dialog">
+            <h3>가입 승인</h3>
+            <p id="signup-dialog-info" class="gw-dialog-sub"></p>
             <label class="modal-label" for="signup-dialog-name">이름</label>
             <input type="text" class="modal-input" id="signup-dialog-name" maxlength="20" required>
             <label class="modal-label" for="signup-dialog-title">직급</label>
             <input type="text" class="modal-input" id="signup-dialog-title" maxlength="20" placeholder="예: 사원 (선택)">
             <label class="modal-label" for="signup-dialog-user">아이디</label>
             <input type="text" class="modal-input" id="signup-dialog-user" autocomplete="off" autocapitalize="none" required placeholder="3자 이상 (글자·숫자 . _ - @)">
-            <p id="signup-dialog-error" role="alert" style="color:var(--danger,#dc2626);font-size:13px;min-height:18px;margin:10px 0 0"></p>
-            <div style="display:flex;gap:8px;margin-top:14px;justify-content:flex-end">
+            <p id="signup-dialog-error" class="gw-dialog-error" role="alert"></p>
+            <div class="gw-dialog-footer">
                 <button type="button" class="btn-secondary" id="signup-dialog-cancel">취소</button>
                 <button type="submit" class="btn-primary">승인</button>
             </div>
@@ -319,68 +336,7 @@
 
         function persist() {
             GW.saveMembers(members);
-            // ---------- AI 감사·구독 ----------
-        var AI_FEATURE_LABELS = { ocr_draft: "증빙 OCR 초안", extract_todo: "할 일 추출", precheck: "사전 점검" };
-        var AI_STATUS_LABELS = { suggested: "초안 대기", accepted: "무수정 확정", edited_accepted: "수정 후 확정", blocked_quota: "한도 초과 차단" };
-        function loadAiAudit() {
-            if (!window.GWAI) return;
-            GWAI.audit(50, "").then(function (res) {
-                var sumEl = document.getElementById("ai-quota-summary");
-                var statEl = document.getElementById("ai-audit-stats");
-                var tbody = document.getElementById("ai-audit-tbody");
-                if (!res.ok) {
-                    sumEl.textContent = (res.data && res.data.error) || "공유 서버(server.py) 실행 시 AI 감사 로그를 확인할 수 있습니다.";
-                    tbody.innerHTML = '<tr><td colspan="7" class="list-empty">불러올 수 없습니다.</td></tr>';
-                    return;
-                }
-                var q = res.data.quota || {};
-                var st = res.data.stats || {};
-                sumEl.textContent = "현재 플랜: " + (q.plan || "starter").toUpperCase() +
-                    " · 이번 달(" + (q.month || "") + ") AI 호출 " + (q.used || 0) + " / " + (q.limit || 0) + "회 (잔여 " + (q.remaining || 0) + "회, 초기화 " + (q.resetAt || "") + ")" +
-                    " · 공급자 모드: " + (q.provider === "live" ? "Live API" : "Mock (API 키 미설정 또는 미동의)");
-                document.getElementById("ai-plan").value = q.plan || "starter";
-                document.getElementById("ai-consent").checked = !!q.externalConsent;
-                statEl.textContent = "누적 실행 " + (st.totalRuns || 0) + "건 · 사람 검증 완료 " + (st.verifiedCount || 0) + "건 · 무수정 확정 " + (st.zeroEditCount || 0) + "건 · 한도 차단 " + (st.blockedQuotaCount || 0) + "건";
-                var logs = res.data.logs || [];
-                if (!logs.length) {
-                    tbody.innerHTML = '<tr><td colspan="7" class="list-empty">아직 AI 실행 이력이 없습니다.</td></tr>';
-                    return;
-                }
-                tbody.innerHTML = logs.map(function (row) {
-                    var dt = new Date((row.createdAt || 0) * 1000);
-                    var ts = dt.toLocaleDateString("ko-KR") + " " + dt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
-                    return "<tr>" +
-                        "<td>" + escapeHtml(ts) + "</td>" +
-                        "<td>" + escapeHtml(row.memberName || row.memberId) + "</td>" +
-                        "<td>" + escapeHtml(AI_FEATURE_LABELS[row.feature] || row.feature) + "</td>" +
-                        "<td>" + escapeHtml((row.provider || "mock").toUpperCase()) + "</td>" +
-                        "<td>" + escapeHtml(row.inputSummary || "—") + "</td>" +
-                        "<td>" + escapeHtml((row.editedFields || []).join(", ") || "—") + "</td>" +
-                        "<td>" + escapeHtml(AI_STATUS_LABELS[row.status] || row.status) + "</td></tr>";
-                }).join("");
-            });
-        }
-        var aiSettingsForm = document.getElementById("ai-settings-form");
-        if (aiSettingsForm) {
-            aiSettingsForm.addEventListener("submit", function (e) {
-                e.preventDefault();
-                if (!amMaster || !window.GWAI) return;
-                GWAI.updateSettings({
-                    plan: document.getElementById("ai-plan").value,
-                    externalConsent: document.getElementById("ai-consent").checked
-                }).then(function (res) {
-                    if (!res.ok) {
-                        showToast((res.data && res.data.error) || "정책을 저장하지 못했습니다.");
-                        return;
-                    }
-                    GW.log("AI 구독·정책 변경", document.getElementById("ai-plan").value);
-                    showToast("AI 구독·한도 정책을 저장했습니다.");
-                    loadAiAudit();
-                });
-            });
-        }
-
-        renderKpis();
+            renderKpis();
         }
 
         function renderKpis() {
@@ -978,6 +934,7 @@
         // ---------- AI 감사·구독 ----------
         var AI_FEATURE_LABELS = { ocr_draft: "증빙 OCR 초안", extract_todo: "할 일 추출", precheck: "사전 점검" };
         var AI_STATUS_LABELS = { suggested: "초안 대기", accepted: "무수정 확정", edited_accepted: "수정 후 확정", blocked_quota: "한도 초과 차단" };
+        var AI_STATUS_CLS = { suggested: "st-violet", accepted: "st-green", edited_accepted: "st-blue", blocked_quota: "st-red" };
         function loadAiAudit() {
             if (!window.GWAI) return;
             GWAI.audit(50, "").then(function (res) {
@@ -991,11 +948,31 @@
                 }
                 var q = res.data.quota || {};
                 var st = res.data.stats || {};
-                sumEl.textContent = "현재 플랜: " + (q.plan || "starter").toUpperCase() +
-                    " · 이번 달(" + (q.month || "") + ") AI 호출 " + (q.used || 0) + " / " + (q.limit || 0) + "회 (잔여 " + (q.remaining || 0) + "회, 초기화 " + (q.resetAt || "") + ")" +
-                    " · 공급자 모드: " + (q.provider === "live" ? "Live API" : "Mock (API 키 미설정 또는 미동의)");
+                var used = q.used || 0;
+                var limit = q.limit || 0;
+                var pct = limit > 0 ? Math.min(100, Math.round(used / limit * 100)) : 0;
+                var planBadge = document.getElementById("ai-plan-badge");
+                var modeBadge = document.getElementById("ai-mode-badge");
+                var gaugeTrack = document.getElementById("ai-gauge-track");
+                var gaugeFill = document.getElementById("ai-gauge-fill");
+                if (planBadge) planBadge.textContent = (q.plan || "starter").toUpperCase();
+                if (modeBadge) {
+                    var isLive = q.provider === "live";
+                    modeBadge.textContent = isLive ? "Live AI API" : "Mock 시뮬레이션";
+                    modeBadge.classList.toggle("is-live", isLive);
+                }
+                if (gaugeTrack) gaugeTrack.setAttribute("aria-valuenow", String(pct));
+                if (gaugeFill) {
+                    gaugeFill.style.width = pct + "%";
+                    gaugeFill.className = "ai-gauge-fill" + (pct >= 100 ? " is-danger" : pct >= 80 ? " is-warn" : "");
+                }
+                sumEl.textContent = "이번 달(" + (q.month || "") + ") AI 호출 " + used + " / " + limit + "회 (" + pct + "% · 잔여 " + (q.remaining || 0) + "회, 초기화 " + (q.resetAt || "") + ")";
                 document.getElementById("ai-plan").value = q.plan || "starter";
                 document.getElementById("ai-consent").checked = !!q.externalConsent;
+                document.getElementById("ai-stat-total").textContent = (st.totalRuns || 0) + "건";
+                document.getElementById("ai-stat-verified").textContent = (st.verifiedCount || 0) + "건";
+                document.getElementById("ai-stat-zero").textContent = (st.zeroEditCount || 0) + "건";
+                document.getElementById("ai-stat-blocked").textContent = (st.blockedQuotaCount || 0) + "건";
                 statEl.textContent = "누적 실행 " + (st.totalRuns || 0) + "건 · 사람 검증 완료 " + (st.verifiedCount || 0) + "건 · 무수정 확정 " + (st.zeroEditCount || 0) + "건 · 한도 차단 " + (st.blockedQuotaCount || 0) + "건";
                 var logs = res.data.logs || [];
                 if (!logs.length) {
@@ -1005,14 +982,16 @@
                 tbody.innerHTML = logs.map(function (row) {
                     var dt = new Date((row.createdAt || 0) * 1000);
                     var ts = dt.toLocaleDateString("ko-KR") + " " + dt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+                    var stCls = AI_STATUS_CLS[row.status] || "st-gray";
+                    var stLbl = AI_STATUS_LABELS[row.status] || row.status;
                     return "<tr>" +
                         "<td>" + escapeHtml(ts) + "</td>" +
                         "<td>" + escapeHtml(row.memberName || row.memberId) + "</td>" +
                         "<td>" + escapeHtml(AI_FEATURE_LABELS[row.feature] || row.feature) + "</td>" +
-                        "<td>" + escapeHtml((row.provider || "mock").toUpperCase()) + "</td>" +
+                        '<td><span class="ai-badge ' + (row.provider === "live" ? "is-verified" : "is-ai") + '">' + escapeHtml((row.provider || "mock").toUpperCase()) + "</span></td>" +
                         "<td>" + escapeHtml(row.inputSummary || "—") + "</td>" +
                         "<td>" + escapeHtml((row.editedFields || []).join(", ") || "—") + "</td>" +
-                        "<td>" + escapeHtml(AI_STATUS_LABELS[row.status] || row.status) + "</td></tr>";
+                        '<td><span class="st ' + stCls + '">' + escapeHtml(stLbl) + "</span></td></tr>";
                 }).join("");
             });
         }

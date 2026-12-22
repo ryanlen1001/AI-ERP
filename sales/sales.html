@@ -314,7 +314,7 @@
         }
         // 현황 막대·범례: 오른쪽 끝 '취소'부터 진행 순서대로 왼쪽으로 배치
         var SUM_ORDER = ["done", "billing", "delivery", "progress", "pending", "cancel"];
-        var SEG = { pending: "#d4a106", progress: "var(--success)", delivery: "var(--info)", billing: "#7c3aed", done: "#1f2937", cancel: "var(--danger)" };
+        var SEG = { pending: "var(--warning)", progress: "var(--success)", delivery: "var(--info)", billing: "var(--ai-border-strong)", done: "var(--muted-strong)", cancel: "var(--danger)" };
         var breakdown = ""; // "", "count", "amount"
         function renderSummary() {
             document.getElementById("sum-body").hidden = !breakdown;
@@ -396,7 +396,7 @@
                         '<td><button type="button" class="doc-link">' + esc(p.no) + "</button></td>" +
                         '<td class="muted">' + esc(p.orderDate) + "</td>" +
                         '<td class="ellipsis">' + partnerCell(p) + "</td>" +
-                        '<td class="ellipsis" title="' + esc(p.name) + '">' + esc(p.name) + "</td>" +
+                        '<td class="ellipsis" title="' + esc(p.name) + '">' + esc(p.name) + (p.linkedReceiptNo ? '<span class="ai-badge is-link" title="연계 매출전표">' + esc(p.linkedReceiptNo) + "</span>" : "") + "</td>" +
                         "<td>" + dueCell(p) + "</td>" +
                         "<td>" + progressBar(p) + "</td>" +
                         '<td class="num">' + U.won(p.amount) + "</td>" +

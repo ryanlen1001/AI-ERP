@@ -166,24 +166,46 @@
     return attId ? "/api/attachments/" + encodeURIComponent(attId) : "";
   }
 
+  function markAiFilled(elements) {
+    (elements || []).forEach(function (el) {
+      if (!el) return;
+      el.classList.add("is-ai-filled");
+      if (!el._aiClearBound) {
+        el._aiClearBound = true;
+        var clear = function () { el.classList.remove("is-ai-filled"); };
+        el.addEventListener("input", clear);
+        el.addEventListener("change", clear);
+      }
+    });
+  }
+
+  function clearAiFilled(root) {
+    if (!root) return;
+    root.querySelectorAll(".is-ai-filled").forEach(function (el) {
+      el.classList.remove("is-ai-filled");
+    });
+  }
+
   function renderPrecheckCard(alerts, rootPrefix) {
     var list = alerts || [];
     var prefix = rootPrefix || "../";
     if (!list.length) {
-      return '<div class="ai-precheck-card is-clean"><strong>사전 점검 통과</strong><span>중복·이상 금액·증빙 누락·휴폐업 경고가 없습니다.</span></div>';
+      return '<div class="ai-precheck-card is-clean"><strong>✓ 사전 점검 통과</strong><span>중복·이상 금액·증빙 누락·휴폐업 경고가 없습니다.</span></div>';
     }
-    return '<div class="ai-precheck-card is-warn">' +
-      '<div class="ai-precheck-head"><strong>승인 전 사전 점검 경고 (' + list.length + '건)</strong><span>AI는 경고와 근거만 제시합니다. 최종 승인·반려는 담당자가 결정하세요.</span></div>' +
+    var hasDanger = list.some(function (a) { return a.severity === "danger"; });
+    return '<div class="ai-precheck-card ' + (hasDanger ? "is-danger" : "is-warn") + '">' +
+      '<div class="ai-precheck-head"><strong>⚠ 승인 전 사전 점검 경고 (' + list.length + '건)</strong><span>AI 자동 점검 · 사람 검토 필요</span></div>' +
       '<ul class="ai-precheck-list">' + list.map(function (a) {
         var links = (a.evidenceLinks || []).map(function (l) {
           return '<a class="ai-evidence-link" href="' + prefix + escapeHtml(l.href || "") + '">' + escapeHtml(l.label || "근거 보기") + " →</a>";
         }).join(" ");
         return '<li class="is-' + escapeHtml(a.severity || "warning") + '">' +
-          '<span class="ai-sev-pill is-' + escapeHtml(a.severity || "warning") + '">' + escapeHtml(a.title) + "</span> " +
+          '<span class="ai-sev-pill is-' + escapeHtml(a.severity || "warning") + '">' + escapeHtml(a.title) + "</span>" +
           '<span>' + escapeHtml(a.reason) + "</span>" +
           (links ? ' <span class="ai-evidence-links">' + links + "</span>" : "") +
           "</li>";
-      }).join("") + "</ul></div>";
+      }).join("") + "</ul>" +
+      '<div class="ai-precheck-foot">AI는 경고와 근거만 제시합니다. 최종 승인·반려는 담당자가 직접 결정하세요.</div></div>';
   }
 
   window.GWAI = {
@@ -200,6 +222,8 @@
     setPendingDraft: setPendingDraft,
     consumePendingDraft: consumePendingDraft,
     attachmentUrl: attachmentUrl,
+    markAiFilled: markAiFilled,
+    clearAiFilled: clearAiFilled,
     renderPrecheckCard: renderPrecheckCard
   };
 })();

@@ -6,17 +6,6 @@
     <title>회원정보 - Ryanlen ERP</title>
     <link rel="stylesheet" href="../styles.css">
     <link rel="stylesheet" href="../agent.css">
-    <style>
-        .dir-table { table-layout: fixed; min-width: 820px; }
-        .dir-table th, .dir-table td { padding: 12px 16px; }
-        .dir-table .col-name { width: 18%; }
-        .dir-table .col-title { width: 14%; }
-        .dir-table .col-phone { width: 20%; }
-        .dir-table .col-email { width: 30%; }
-        .dir-table .col-actions { width: 18%; }
-        .dir-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .dir-empty { color: var(--muted); }
-    </style>
 </head>
 <body data-page="directory">
     <div class="admin-body" data-shell-content>
@@ -33,6 +22,7 @@
         <section class="admin-card">
             <div class="admin-filters">
                 <input type="search" id="dir-search" placeholder="이름·직급·연락처 검색" aria-label="회원 검색">
+                <span class="count-pill" id="dir-count">0명</span>
             </div>
             <div class="admin-table-wrap">
                 <table class="admin-table dir-table">
@@ -67,6 +57,7 @@
         var me = GW.getCurrent();
         var tbody = document.getElementById("dir-tbody");
         var search = document.getElementById("dir-search");
+        var countEl = document.getElementById("dir-count");
 
         function escapeHtml(s) {
             var div = document.createElement("div");
@@ -95,6 +86,7 @@
                 if (b.m.id === me.id) return 1;
                 return a.m.name.localeCompare(b.m.name, "ko");
             });
+            if (countEl) countEl.textContent = rows.length + "명";
             if (!rows.length) {
                 tbody.innerHTML = '<tr><td colspan="5" class="list-empty">조건에 맞는 회원이 없습니다.</td></tr>';
                 return;
@@ -102,8 +94,10 @@
             tbody.innerHTML = rows.map(function (r) {
                 var mine = r.m.id === me.id;
                 var dash = '<span class="dir-empty">—</span>';
+                var initial = (r.m.name || "?").charAt(0);
                 return '<tr data-id="' + escapeHtml(r.m.id) + '">' +
-                    '<td><div class="admin-name-cell"><strong>' + escapeHtml(r.m.name) + "</strong>" + (mine ? '<span class="admin-me-tag">나</span>' : "") + "</div></td>" +
+                    '<td><div class="admin-name-cell"><span class="dir-avatar" aria-hidden="true">' + escapeHtml(initial) + '</span><strong>' + escapeHtml(r.m.name) + "</strong>" +
+                    (mine ? '<span class="admin-me-tag">나</span>' : '<span class="role-badge role-' + escapeHtml(r.m.role) + '">' + escapeHtml(GW.roleLabel(r.m.role)) + "</span>") + "</div></td>" +
                     "<td>" + (r.m.title ? escapeHtml(r.m.title) : dash) + "</td>" +
                     "<td>" + (r.p.phone ? escapeHtml(r.p.phone) : dash) + "</td>" +
                     "<td>" + (r.p.email ? escapeHtml(r.p.email) : dash) + "</td>" +

@@ -204,11 +204,11 @@
     <!-- 초기 투자비 산정표 -->
     <div class="modal-overlay" id="modal-plan" hidden>
         <div class="modal cost-plan-modal" role="dialog" aria-modal="true" aria-labelledby="cost-plan-modal-title">
-            <div class="modal-header">
-                <h3 id="cost-plan-modal-title">초기 투자비 산정표</h3>
-                <button type="button" class="btn-secondary btn-sm" id="plan-template" style="margin-left:auto;margin-right:8px">자주 쓰는 항목 불러오기</button>
-                <button type="button" class="modal-close" data-close-modal aria-label="닫기">&times;</button>
-            </div>
+                <div class="modal-header">
+                    <h3 id="cost-plan-modal-title">초기 투자비 산정표</h3>
+                    <button type="button" class="btn-secondary btn-sm" id="plan-template">자주 쓰는 항목 불러오기</button>
+                    <button type="button" class="modal-close" data-close-modal aria-label="닫기">&times;</button>
+                </div>
             <div class="modal-body cost-popup-body">
                 <p class="cost-card-desc">앞으로 쓸 비용을 적으면 필요한 자금이 계산됩니다. 실제로 쓰면 <b>집행</b>을 눌러 지출 내역에 기록하세요.</p>
                 <div class="cost-plan-main">
@@ -813,13 +813,15 @@
                 expDraftMeta.attachmentName = res.data.attachmentName || file.name;
                 expDraftMeta.aiMeta = { aiRunId: res.data.aiRunId, provider: res.data.provider || "mock", confidence: d.confidence || 0 };
                 syncCostAttLink();
-                if (d.date) fDate.value = d.date;
-                if (d.amount) fAmount.value = Number(d.amount).toLocaleString("ko-KR");
-                if (d.summary) fItem.value = d.summary;
-                if (d.category) fCategory.value = d.category;
-                if (d.partner) fVendor.value = d.partner;
-                if (d.evidence) fEvidence.value = d.evidence;
-                if (d.kind) fKind.value = d.kind;
+                var aiFilled = [];
+                if (d.date) { fDate.value = d.date; aiFilled.push(fDate); }
+                if (d.amount) { fAmount.value = Number(d.amount).toLocaleString("ko-KR"); aiFilled.push(fAmount); }
+                if (d.summary) { fItem.value = d.summary; aiFilled.push(fItem); }
+                if (d.category) { fCategory.value = d.category; aiFilled.push(fCategory); }
+                if (d.partner) { fVendor.value = d.partner; aiFilled.push(fVendor); }
+                if (d.evidence) { fEvidence.value = d.evidence; aiFilled.push(fEvidence); }
+                if (d.kind) { fKind.value = d.kind; aiFilled.push(fKind); }
+                if (window.GWAI && GWAI.markAiFilled) GWAI.markAiFilled(aiFilled);
                 if (d.bizNo && biz) {
                     var bc = res.data.bizCheck;
                     biz.fill(bc ? {
@@ -968,6 +970,7 @@
             syncCostAttLink();
             syncCostLinkBanner();
             showCostOcrStatus("", "");
+            if (window.GWAI && GWAI.clearAiFilled) GWAI.clearAiFilled(expenseModal);
             planLink = null;
             fSubmit.textContent = "수정 저장";
             fMore.hidden = true;
@@ -988,6 +991,7 @@
             syncCostAttLink();
             syncCostLinkBanner();
             showCostOcrStatus("", "");
+            if (window.GWAI && GWAI.clearAiFilled) GWAI.clearAiFilled(expenseModal);
             if (biz) biz.fill(null);
             fSubmit.textContent = "추가";
             fMore.hidden = false;
@@ -1831,7 +1835,7 @@
                 var badges = "";
                 if (eAlerts.length) badges += '<span class="ai-badge ' + (hasDanger ? "is-danger" : "is-warn") + '" title="' + escapeHtml(eAlerts.map(function (a) { return a.title + ": " + a.reason; }).join(" / ")) + '">⚠ ' + eAlerts.length + "</span>";
                 if (e.attachmentId) badges += ' <a class="ai-badge is-link" target="_blank" rel="noopener" href="' + GWAI.attachmentUrl(e.attachmentId) + '" title="' + escapeHtml(e.attachmentName || "증빙") + '">증빙</a>';
-                if (e.aiMeta && e.aiMeta.aiRunId) badges += '<span class="ai-badge is-ai" title="AI 초안 · 사람 확인 완료">AI</span>';
+                if (e.aiMeta && e.aiMeta.aiRunId) badges += '<span class="ai-badge is-verified" title="AI 초안 · 사람 확인 완료">✓ AI 확인됨</span>';
                 var voucherAction = e.linkedReceiptNo
                     ? '<a class="cost-link-btn" href="../receipt/receipt.html?q=' + encodeURIComponent(e.linkedReceiptNo) + '">' + escapeHtml(e.linkedReceiptNo) + "</a>"
                     : (GW.canAccess("receipt") ? '<button type="button" class="cost-link-btn" data-to-voucher="' + e.id + '">전표 초안</button>' : "");

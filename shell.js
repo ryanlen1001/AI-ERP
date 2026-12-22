@@ -34,8 +34,28 @@
     lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     alert: '<path d="M12 3 2 20h20Z"/><path d="M12 10v4M12 17h.01"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-    sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>'
+    sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>'
   };
+  var THEME_KEY = "gw-theme";
+  function currentTheme() {
+    var saved = "";
+    try { saved = localStorage.getItem(THEME_KEY) || ""; } catch (e) {}
+    if (saved === "dark" || saved === "light") return saved;
+    return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+  }
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    var btn = document.getElementById("btn-theme-toggle");
+    if (btn) {
+      var dark = theme === "dark";
+      btn.innerHTML = icon(dark ? "sun" : "moon");
+      btn.setAttribute("aria-label", dark ? "라이트 모드로 전환" : "다크 모드로 전환");
+      btn.title = dark ? "라이트 모드" : "다크 모드";
+    }
+  }
+  applyTheme(currentTheme());
   function icon(name, cls) {
     return '<svg class="icon' + (cls ? " " + cls : "") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || "") + "</svg>";
   }
@@ -130,6 +150,7 @@
       '<button type="button" class="topbar-search" id="btn-palette">' + icon("search", "icon-sm") +
       '<span>메뉴, 프로젝트, 전표, 할 일을 검색하세요…</span><kbd>⌘K</kbd><kbd>Ctrl+K</kbd></button>' +
       '<div class="topbar-actions">' +
+      '<button type="button" class="icon-btn" id="btn-theme-toggle" aria-label="테마 전환" title="테마 전환">' + icon(currentTheme() === "dark" ? "sun" : "moon") + "</button>" +
       '<div class="popover-wrap"><button type="button" class="icon-btn" id="btn-notify" aria-label="알림" aria-haspopup="true" aria-expanded="false">' + icon("bell") +
       '<span class="dot-badge" id="notify-badge" hidden></span></button>' +
       '<div class="popover notify-pop" id="notify-pop" hidden></div></div>' +
@@ -145,6 +166,15 @@
   layout.innerHTML = buildSidebar() + '<div class="layout-main">' + buildTopbar() + '<main class="layout-content" id="layout-content"></main></div>' +
     '<div class="side-scrim" id="side-scrim" hidden></div>';
   document.body.insertBefore(layout, document.body.firstChild);
+  var themeToggleBtn = document.getElementById("btn-theme-toggle");
+  if (themeToggleBtn) {
+    applyTheme(currentTheme());
+    themeToggleBtn.addEventListener("click", function () {
+      var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+      applyTheme(next);
+    });
+  }
   if (content) layout.querySelector("#layout-content").appendChild(content);
   if (GW.isMaster() && GW.saveIntegrationKey) {
     var setup = document.createElement("div");

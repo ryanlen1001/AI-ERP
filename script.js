@@ -453,8 +453,8 @@
       li.innerHTML =
         "<span class=\"work-instructions-num\">" + num + "</span>" +
         "<span class=\"work-instructions-type " + typeClass + "\">" + typeLabel + "</span>" +
-        "<span class=\"work-instructions-text\">" + escapeHtml(item.text) +
-        ' <button type="button" class="ai-extract-btn" data-extract-work="' + escapeHtml(item.id) + '" title="할 일 초안으로 추출">할 일 추출</button>' + "</span>" +
+        "<span class=\"work-instructions-text\"><span>" + escapeHtml(item.text) + "</span>" +
+        '<button type="button" class="ai-extract-btn" data-extract-work="' + escapeHtml(item.id) + '" title="AI로 할 일 초안 추출">✦ 할 일 추출</button>' + "</span>" +
         "<span class=\"work-instructions-date\">" + escapeHtml(dateStr) + "</span>" +
         "<span class=\"work-instructions-requester\">" + requesterStr + "</span>";
       workInstructionsListEl.appendChild(li);
@@ -1690,7 +1690,10 @@
           todoQuickInput.focus();
         }
         if (todoQuickDate && d.dueDate) todoQuickDate.value = d.dueDate;
-        showToast("할 일 초안을 채웠습니다. 확인 후 Enter 또는 추가를 누르세요." + (d.holidayNote ? " (" + d.holidayNote + ")" : ""));
+        if (window.GWAI && GWAI.markAiFilled) {
+          GWAI.markAiFilled([todoQuickInput, d.dueDate ? todoQuickDate : null]);
+        }
+        showToast("AI 할 일 초안을 채웠습니다. 확인 후 Enter 또는 추가를 누르세요." + (d.holidayNote ? " (" + d.holidayNote + ")" : ""));
       });
   }
   function refreshHomePrecheck() {
@@ -1794,7 +1797,11 @@
       GWAI.confirmAudit(pendingTodoAiRunId, "todo", newTodo.id, newTodo);
       pendingTodoAiRunId = "";
     }
-    if (todoQuickInput) todoQuickInput.value = "";
+    if (todoQuickInput) {
+      todoQuickInput.value = "";
+      todoQuickInput.classList.remove("is-ai-filled");
+    }
+    if (todoQuickDate) todoQuickDate.classList.remove("is-ai-filled");
     renderMainTodoList();
     refreshEfficiencyUI();
   }

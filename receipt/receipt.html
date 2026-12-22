@@ -348,7 +348,7 @@
                     if (v.attachmentId) badges += '<span class="ai-badge is-link" title="증빙 첨부됨">증빙</span>';
                     if (v.linkedProjectNo) badges += '<span class="ai-badge is-link" title="프로젝트 연계">' + esc(v.linkedProjectNo) + "</span>";
                     if (v.linkedExpenseId) badges += '<span class="ai-badge is-link" title="비용관리 연계">비용연계</span>';
-                    if (v.aiMeta && v.aiMeta.aiRunId) badges += '<span class="ai-badge is-ai" title="AI 초안 · 사람 확인 완료">AI</span>';
+                    if (v.aiMeta && v.aiMeta.aiRunId) badges += '<span class="ai-badge is-verified" title="AI 초안 · 사람 확인 완료">✓ AI 확인됨</span>';
                     return '<tr data-id="' + v.id + '"' + (sel ? ' class="is-selected"' : "") + ">" +
                         '<td class="col-check"><input type="checkbox" class="row-check" data-id="' + v.id + '"' + (sel ? " checked" : "") + ' aria-label="' + esc(v.no) + ' 선택"></td>' +
                         '<td><button type="button" class="doc-link" data-open="' + v.id + '">' + esc(v.no) + "</button></td>" +
@@ -535,14 +535,17 @@
                 formDraftMeta.evidence = d.evidence || "";
                 formDraftMeta.aiMeta = { aiRunId: res.data.aiRunId, provider: res.data.provider || "mock", confidence: d.confidence || 0 };
                 syncAttachmentLink();
-                if (d.date) vDate.value = d.date;
+                var aiFilled = [];
+                if (d.date) { vDate.value = d.date; aiFilled.push(vDate); }
                 if (d.voucherKind && ACCOUNTS[d.voucherKind]) {
                     vKind.value = d.voucherKind;
                     fillAccounts(vKind.value, d.account);
+                    aiFilled.push(vKind, vAccount);
                 }
-                if (d.partner) vPartner.value = d.partner;
-                if (d.summary) vSummary.value = d.summary;
-                if (d.amount) vAmount.value = Number(d.amount).toLocaleString("ko-KR");
+                if (d.partner) { vPartner.value = d.partner; aiFilled.push(vPartner); }
+                if (d.summary) { vSummary.value = d.summary; aiFilled.push(vSummary); }
+                if (d.amount) { vAmount.value = Number(d.amount).toLocaleString("ko-KR"); aiFilled.push(vAmount); }
+                if (window.GWAI && GWAI.markAiFilled) GWAI.markAiFilled(aiFilled);
                 if (d.bizNo && biz) {
                     var bc = res.data.bizCheck;
                     biz.fill(bc ? {
@@ -603,6 +606,7 @@
             syncAttachmentLink();
             syncLinkBanner();
             showOcrStatus("", "");
+            if (window.GWAI && GWAI.clearAiFilled) GWAI.clearAiFilled(formModal);
             formError.hidden = true;
             var partners = {};
             list.forEach(function (x) { if (x.partner) partners[x.partner] = true; });
@@ -712,7 +716,7 @@
                 ? '<a class="ai-evidence-link" target="_blank" rel="noopener" href="' + GWAI.attachmentUrl(v.attachmentId) + '">' + esc(v.attachmentName || "증빙 보기") + " →</a>"
                 : "미첨부";
             var aiHtml = v.aiMeta && v.aiMeta.aiRunId
-                ? '<span class="ai-badge is-ai">' + esc((v.aiMeta.provider || "mock").toUpperCase()) + " 초안 · 사람 확인 완료</span>"
+                ? '<span class="ai-badge is-verified">✓ ' + esc((v.aiMeta.provider || "mock").toUpperCase()) + " 초안 · 사람 확인 완료</span>"
                 : "수기 입력";
             var fields = [
                 ["전표번호", v.no], ["전표일", v.date],
