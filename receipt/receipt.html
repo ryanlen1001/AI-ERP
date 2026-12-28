@@ -46,8 +46,10 @@
                     <option value="general">일반</option>
                 </select>
                 <select class="filter-select" id="f-writer" aria-label="작성자"></select>
+                <label class="cost-check"><input type="checkbox" id="f-flagged"> 이상 점검만</label>
                 <button type="button" class="btn-ghost" id="f-reset">초기화</button>
             </div>
+            <div class="ai-precheck-bar" id="precheck-bar" hidden></div>
             <div class="bulk-bar" id="bulk-bar" hidden>
                 <strong id="bulk-count"></strong>
                 <button type="button" class="btn-primary" id="bulk-approve" data-manager-only>승인</button>
@@ -84,6 +86,20 @@
                 <button type="button" class="modal-close" data-close aria-label="닫기">&times;</button>
             </div>
             <div class="modal-body">
+                <div class="ai-link-banner" id="v-link-banner" hidden></div>
+                <div class="ai-draft-box" id="v-ocr-box">
+                    <div class="ai-draft-head">
+                        <strong>증빙 첨부 &amp; AI 초안 채우기</strong>
+                        <span class="muted" id="v-ocr-quota">영수증·세금계산서(JPG/PNG/PDF, 최대 5MB)</span>
+                    </div>
+                    <div class="ai-draft-row">
+                        <input type="file" id="v-file" accept="image/*,.pdf,.txt" aria-label="증빙 파일 첨부">
+                        <button type="button" class="btn-secondary" id="v-ocr-btn">AI 초안 채우기</button>
+                        <a class="ai-evidence-link" id="v-att-link" target="_blank" rel="noopener" hidden>첨부 보기</a>
+                    </div>
+                    <div class="ai-att-preview" id="v-att-preview" hidden></div>
+                    <p class="ai-draft-status" id="v-ocr-status" hidden></p>
+                </div>
                 <div class="form-grid">
                     <label class="form-field"><span>전표일 *</span><input type="date" class="modal-input" id="v-date" required></label>
                     <label class="form-field"><span>전표구분 *</span>
@@ -119,11 +135,14 @@
             </div>
             <div class="modal-body">
                 <dl class="detail-grid" id="detail-grid"></dl>
+                <div class="ai-att-preview" id="detail-att-preview" hidden></div>
+                <div id="detail-precheck"></div>
                 <span class="modal-label">처리 이력</span>
                 <ul class="detail-history" id="detail-history"></ul>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn-ghost spacer" id="d-delete">삭제</button>
+                <button type="button" class="btn-secondary" id="d-to-cost" hidden>비용관리에 반영</button>
                 <button type="button" class="btn-secondary" id="d-edit">수정</button>
                 <button type="button" class="btn-secondary" id="d-reject">반려</button>
                 <button type="button" class="btn-primary" id="d-approve">승인</button>
@@ -140,6 +159,7 @@
     <script src="../members.js"></script>
     <script src="../integrations.js"></script>
     <script src="../shell.js"></script>
+    <script src="../ai-client.js"></script>
     <script src="../ui-kit.js"></script>
     <script>
     (function () {
@@ -216,8 +236,9 @@
 
         // ---------- 필터 상태 ----------
         var state = { tab: "all", page: 1, size: 10, sort: "date", dir: -1, selected: {} };
+        var precheckState = { alerts: [], byTarget: {}, summary: {} };
         var fSearch = document.getElementById("f-search"), fFrom = document.getElementById("f-from"), fTo = document.getElementById("f-to");
-        var fKind = document.getElementById("f-kind"), fWriter = document.getElementById("f-writer");
+        var fKind = document.getElementById("f-kind"), fWriter = document.getElementById("f-writer"), fFlagged = document.getElementById("f-flagged");
         // 기본 기간은 지난달 1일 ~ 오늘 (월초에도 목록이 비지 않도록)
         function resetFilters() {
             var d = new Date();
@@ -228,6 +249,45 @@
             fSearch.value = "";
             fKind.value = "";
             fWriter.value = "";
+            fFlagged.checked = false;
+        }
+        function alertsOfVoucher(id) {
+            return (precheckState.byTarget && precheckState.byTarget["voucher:" + id]) || [];
+        }
+        function renderPrecheckBar() {
+            var bar = document.getElementById("precheck-bar");
+            if (!bar) return;
+            var s = precheckState.summary || {};
+            var total = s.totalAlerts || 0;
+            if (!total) {
+                bar.hidden = true;
+                return;
+            }
+            bar.hidden = false;
+            bar.className = "ai-precheck-bar";
+            var parts = [];
+            if (s.duplicateCount) parts.push("중복 의심 " + s.duplicateCount + "건");
+            if (s.amountSpikeCount) parts.push("금액 급증 " + s.amountSpikeCount + "건");
+            if (s.missingEvidenceCount) parts.push("증빙 미첨부 " + s.missingEvidenceCount + "건");
+            if (s.closedPartnerCount) parts.push("휴·폐업 거래처 " + s.closedPartnerCount + "건");
+            bar.innerHTML =
+                '<div class="ai-precheck-counts"><strong>사전 점검 알림</strong><span>' + esc(parts.join(" · ")) + '</span></div>' +
+                '<button type="button" class="btn-secondary btn-sm" id="precheck-toggle-flagged">' + (fFlagged.checked ? "전체 보기" : "점검 필요 건만 보기") + "</button>";
+            document.getElementById("precheck-toggle-flagged").addEventListener("click", function () {
+                fFlagged.checked = !fFlagged.checked;
+                state.page = 1;
+                render();
+            });
+        }
+        function refreshPrecheck() {
+            if (!window.GWAI) return;
+            GWAI.precheck("receipt").then(function (res) {
+                if (res && res.ok && res.data) {
+                    precheckState = res.data;
+                    renderPrecheckBar();
+                    render();
+                }
+            });
         }
         function renderWriterOptions() {
             var names = {};
@@ -246,7 +306,8 @@
                 if (fTo.value && v.date > fTo.value) return false;
                 if (fKind.value && v.kind !== fKind.value) return false;
                 if (fWriter.value && v.writer !== fWriter.value) return false;
-                if (q && (v.no + " " + v.summary + " " + (v.partner || "") + " " + (v.account || "")).toLowerCase().indexOf(q) === -1) return false;
+                if (fFlagged && fFlagged.checked && !alertsOfVoucher(v.id).length) return false;
+                if (q && (v.no + " " + v.summary + " " + (v.partner || "") + " " + (v.account || "") + " " + (v.linkedProjectNo || "")).toLowerCase().indexOf(q) === -1) return false;
                 return true;
             });
         }
@@ -282,12 +343,20 @@
             } else {
                 tbody.innerHTML = pageRows.map(function (v) {
                     var sel = !!state.selected[v.id];
+                    var vAlerts = alertsOfVoucher(v.id);
+                    var hasDanger = vAlerts.some(function (a) { return a.severity === "danger"; });
+                    var badges = "";
+                    if (vAlerts.length) badges += '<span class="ai-badge ' + (hasDanger ? "is-danger" : "is-warn") + '" title="' + esc(vAlerts.map(function (a) { return a.title; }).join(", ")) + '">⚠ ' + vAlerts.length + "</span>";
+                    if (v.attachmentId) badges += '<span class="ai-badge is-link" title="증빙 첨부됨">증빙</span>';
+                    if (v.linkedProjectNo) badges += '<span class="ai-badge is-link" title="프로젝트 연계">' + esc(v.linkedProjectNo) + "</span>";
+                    if (v.linkedExpenseId) badges += '<span class="ai-badge is-link" title="비용관리 연계">비용연계</span>';
+                    if (v.aiMeta && v.aiMeta.aiRunId) badges += '<span class="ai-badge is-verified" title="AI 초안 · 사람 확인 완료">✓ AI 확인됨</span>';
                     return '<tr data-id="' + v.id + '"' + (sel ? ' class="is-selected"' : "") + ">" +
                         '<td class="col-check"><input type="checkbox" class="row-check" data-id="' + v.id + '"' + (sel ? " checked" : "") + ' aria-label="' + esc(v.no) + ' 선택"></td>' +
                         '<td><button type="button" class="doc-link" data-open="' + v.id + '">' + esc(v.no) + "</button></td>" +
                         '<td class="muted">' + esc(v.date) + "</td>" +
                         '<td><span class="st ' + KINDS[v.kind].cls + '">' + KINDS[v.kind].label + "</span></td>" +
-                        '<td class="ellipsis" title="' + esc(v.summary) + '">' + esc(v.summary) + "</td>" +
+                        '<td class="ellipsis" title="' + esc(v.summary) + '">' + esc(v.summary) + badges + "</td>" +
                         '<td class="ellipsis muted">' + esc(v.partner || "—") + GW.bizBadge(v.bizStatus, v.bizStatusName) + "</td>" +
                         '<td class="num">' + U.won(v.amount) + "</td>" +
                         '<td><span class="st ' + STATUS[v.status].cls + '">' + STATUS[v.status].label + "</span></td>" +
@@ -328,7 +397,7 @@
             render();
         });
         [fSearch].forEach(function (el) { el.addEventListener("input", function () { state.page = 1; render(); }); });
-        [fFrom, fTo, fKind, fWriter].forEach(function (el) { el.addEventListener("change", function () { state.page = 1; render(); }); });
+        [fFrom, fTo, fKind, fWriter, fFlagged].forEach(function (el) { el.addEventListener("change", function () { state.page = 1; render(); }); });
         document.getElementById("f-reset").addEventListener("click", function () {
             resetFilters();
             state.tab = "all";
@@ -382,6 +451,7 @@
             save();
             state.selected = {};
             render();
+            refreshPrecheck();
             U.toast(targets.length + "건을 " + STATUS[status].label + " 처리했습니다.", function () {
                 before.forEach(function (old) {
                     var idx = list.findIndex(function (v) { return v.id === old.id; });
@@ -421,7 +491,102 @@
         var vDate = document.getElementById("v-date"), vKind = document.getElementById("v-kind"), vAccount = document.getElementById("v-account");
         var vPartner = document.getElementById("v-partner"), vSummary = document.getElementById("v-summary"), vAmount = document.getElementById("v-amount");
         var vMemo = document.getElementById("v-memo"), formError = document.getElementById("form-error");
+        var vFile = document.getElementById("v-file"), vOcrBtn = document.getElementById("v-ocr-btn");
+        var vOcrStatus = document.getElementById("v-ocr-status"), vAttLink = document.getElementById("v-att-link"), vAttPreview = document.getElementById("v-att-preview"), vLinkBanner = document.getElementById("v-link-banner");
         var editingId = null;
+        var formDraftMeta = { attachmentId: "", attachmentName: "", evidence: "", linkedProjectId: "", linkedProjectNo: "", linkedExpenseId: "", aiMeta: null };
+        function showOcrStatus(text, tone) {
+            vOcrStatus.hidden = !text;
+            vOcrStatus.textContent = text || "";
+            vOcrStatus.className = "ai-draft-status" + (tone ? " is-" + tone : "");
+        }
+        function syncAttachmentLink() {
+            var localFile = vFile.files && vFile.files[0];
+            if (formDraftMeta.attachmentId) {
+                vAttLink.hidden = false;
+                vAttLink.href = GWAI.attachmentUrl(formDraftMeta.attachmentId);
+                vAttLink.textContent = "첨부 보기 (" + (formDraftMeta.attachmentName || "증빙") + ")";
+                if (window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(vAttPreview, {
+                        attachmentId: formDraftMeta.attachmentId,
+                        name: formDraftMeta.attachmentName || "증빙 파일"
+                    });
+                }
+            } else {
+                vAttLink.hidden = true;
+                if (localFile && window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(vAttPreview, { file: localFile });
+                } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                    GWAI.clearAttachmentPreview(vAttPreview);
+                }
+            }
+        }
+        vFile.addEventListener("change", function () {
+            var file = vFile.files && vFile.files[0];
+            if (file && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(vAttPreview, { file: file });
+            } else {
+                syncAttachmentLink();
+            }
+        });
+        function syncLinkBanner() {
+            if (formDraftMeta.linkedProjectNo) {
+                vLinkBanner.hidden = false;
+                vLinkBanner.textContent = "프로젝트 " + formDraftMeta.linkedProjectNo + "에서 연계된 매출전표 초안입니다. 내용을 확인 후 등록하세요.";
+            } else if (formDraftMeta.linkedExpenseId) {
+                vLinkBanner.hidden = false;
+                vLinkBanner.textContent = "비용관리 지출 내역에서 연계된 전표 초안입니다. 내용을 확인 후 등록하세요.";
+            } else {
+                vLinkBanner.hidden = true;
+            }
+        }
+        vOcrBtn.addEventListener("click", function () {
+            var file = vFile.files && vFile.files[0];
+            if (!file) { showOcrStatus("먼저 증빙 파일(영수증 이미지 또는 세금계산서 PDF)을 선택하세요.", "error"); return; }
+            vOcrBtn.disabled = true;
+            showOcrStatus("증빙을 분석해 초안을 채우는 중…", "");
+            GWAI.ocrDraft(file, "receipt").then(function (res) {
+                vOcrBtn.disabled = false;
+                if (!res.ok) {
+                    showOcrStatus((res.data && res.data.error) || "AI 초안 추출에 실패했습니다.", "error");
+                    return;
+                }
+                var d = res.data.draft || {};
+                formDraftMeta.attachmentId = res.data.attachmentId || "";
+                formDraftMeta.attachmentName = res.data.attachmentName || file.name;
+                formDraftMeta.evidence = d.evidence || "";
+                formDraftMeta.aiMeta = { aiRunId: res.data.aiRunId, provider: res.data.provider || "mock", confidence: d.confidence || 0 };
+                syncAttachmentLink();
+                var aiFilled = [];
+                if (d.date) { vDate.value = d.date; aiFilled.push(vDate); }
+                if (d.voucherKind && ACCOUNTS[d.voucherKind]) {
+                    vKind.value = d.voucherKind;
+                    fillAccounts(vKind.value, d.account);
+                    aiFilled.push(vKind, vAccount);
+                }
+                if (d.partner) { vPartner.value = d.partner; aiFilled.push(vPartner); }
+                if (d.summary) { vSummary.value = d.summary; aiFilled.push(vSummary); }
+                if (d.amount) { vAmount.value = Number(d.amount).toLocaleString("ko-KR"); aiFilled.push(vAmount); }
+                if (window.GWAI && GWAI.markAiFilled) GWAI.markAiFilled(aiFilled);
+                if (d.bizNo && biz) {
+                    var bc = res.data.bizCheck;
+                    biz.fill(bc ? {
+                        bizNo: bc.b_no || d.bizNo, bizStatus: bc.statusCode || "", bizStatusName: bc.status || "",
+                        bizTaxType: bc.taxType || "", bizEnd: bc.endDate || "", bizCheckedAt: U.today()
+                    } : { bizNo: d.bizNo });
+                }
+                var pct = Math.round((d.confidence || 0) * 100);
+                var modeLabel = res.data.isMock ? "시뮬레이션(Mock)" : "AI";
+                var warnText = (d.warnings || []).join(" ");
+                showOcrStatus(modeLabel + " 초안 적용 완료 (신뢰도 " + pct + "%). " + warnText, "ok");
+                if (res.data.quota) {
+                    document.getElementById("v-ocr-quota").textContent = "이번 달 AI 잔여 " + res.data.quota.remaining + "/" + res.data.quota.limit + "회";
+                }
+            }).catch(function () {
+                vOcrBtn.disabled = false;
+                showOcrStatus("서버에 연결할 수 없습니다.", "error");
+            });
+        });
         var biz = GW.mountBiz({
             mount: document.getElementById("v-biz"),
             nameInput: vPartner,
@@ -436,24 +601,61 @@
             if (value) vAccount.value = value;
         }
         vKind.addEventListener("change", function () { fillAccounts(vKind.value); });
-        function openForm(v) {
+        function openForm(v, pendingDraft) {
+            var src = v || pendingDraft || null;
             editingId = v ? v.id : null;
-            document.getElementById("form-title").textContent = v ? "전표 수정 · " + v.no : "전표 등록";
+            document.getElementById("form-title").textContent = v ? "전표 수정 · " + v.no : (pendingDraft ? "전표 초안 검토 · 등록" : "전표 등록");
             document.getElementById("form-submit").textContent = v ? "수정 저장" : "등록";
-            vDate.value = v ? v.date : U.today();
-            vKind.value = v ? v.kind : "general";
-            fillAccounts(vKind.value, v && v.account);
-            vPartner.value = v ? v.partner || "" : "";
-            if (biz) biz.fill(v);
-            vSummary.value = v ? v.summary : "";
-            vAmount.value = v ? v.amount.toLocaleString("ko-KR") : "";
-            vMemo.value = v ? v.memo || "" : "";
+            vDate.value = (src && src.date) || U.today();
+            vKind.value = (src && src.kind) || "general";
+            fillAccounts(vKind.value, src && src.account);
+            vPartner.value = (src && src.partner) || "";
+            if (biz) biz.fill(src);
+            vSummary.value = (src && src.summary) || "";
+            vAmount.value = src && src.amount ? Number(src.amount).toLocaleString("ko-KR") : "";
+            vMemo.value = (src && src.memo) || "";
             document.getElementById("v-writer").value = v ? v.writer : me.name;
+            vFile.value = "";
+            formDraftMeta = {
+                attachmentId: (src && src.attachmentId) || "",
+                attachmentName: (src && src.attachmentName) || "",
+                evidence: (src && src.evidence) || "",
+                linkedProjectId: (src && src.linkedProjectId) || "",
+                linkedProjectNo: (src && src.linkedProjectNo) || "",
+                linkedExpenseId: (src && src.linkedExpenseId) || "",
+                aiMeta: (src && src.aiMeta) || null
+            };
+            syncAttachmentLink();
+            syncLinkBanner();
+            showOcrStatus("", "");
+            if (window.GWAI && GWAI.clearAiFilled) GWAI.clearAiFilled(formModal);
             formError.hidden = true;
             var partners = {};
             list.forEach(function (x) { if (x.partner) partners[x.partner] = true; });
             document.getElementById("partner-list").innerHTML = Object.keys(partners).sort().map(function (p) { return '<option value="' + esc(p) + '">'; }).join("");
             U.openModal(formModal);
+        }
+        function syncBackLinks(voucher) {
+            if (voucher.linkedProjectId && GW.canAccess("sales")) {
+                var projects = U.readJSON(GW.PREFIX + "projects", []);
+                var pj = projects.filter(function (p) { return p.id === voucher.linkedProjectId; })[0];
+                if (pj) {
+                    pj.linkedReceiptId = voucher.id;
+                    pj.linkedReceiptNo = voucher.no;
+                    U.writeJSON(GW.PREFIX + "projects", projects);
+                }
+            }
+            if (voucher.linkedExpenseId && GW.canAccess("cost")) {
+                var cost = U.readJSON(GW.PREFIX + "cost-v1", null);
+                if (cost && Array.isArray(cost.expenses)) {
+                    var exp = cost.expenses.filter(function (e) { return e.id === voucher.linkedExpenseId; })[0];
+                    if (exp) {
+                        exp.linkedReceiptId = voucher.id;
+                        exp.linkedReceiptNo = voucher.no;
+                        U.writeJSON(GW.PREFIX + "cost-v1", cost);
+                    }
+                }
+            }
         }
         document.getElementById("btn-new").addEventListener("click", function () { openForm(null); });
         form.addEventListener("submit", function (e) {
@@ -472,26 +674,51 @@
             biz.confirm(function (rec) {
                 submitBtn.disabled = false;
                 if (rec === false) return;
-                var data = { date: vDate.value, kind: vKind.value, account: vAccount.value, partner: vPartner.value.trim(), summary: summary, amount: amount, memo: vMemo.value.trim() };
+                var data = {
+                    date: vDate.value, kind: vKind.value, account: vAccount.value, partner: vPartner.value.trim(), summary: summary, amount: amount, memo: vMemo.value.trim(),
+                    attachmentId: formDraftMeta.attachmentId || "",
+                    attachmentName: formDraftMeta.attachmentName || "",
+                    evidence: formDraftMeta.evidence || "",
+                    linkedProjectId: formDraftMeta.linkedProjectId || "",
+                    linkedProjectNo: formDraftMeta.linkedProjectNo || "",
+                    linkedExpenseId: formDraftMeta.linkedExpenseId || ""
+                };
+                if (formDraftMeta.aiMeta && formDraftMeta.aiMeta.aiRunId) {
+                    data.aiMeta = Object.assign({}, formDraftMeta.aiMeta, {
+                        humanVerified: true,
+                        verifiedBy: me.id,
+                        verifiedAt: new Date().toISOString()
+                    });
+                }
                 GW.applyBiz(data, rec);
+                var savedVoucher = null;
                 if (editingId) {
                     var v = byId(editingId);
                     Object.assign(v, data);
                     log(v, "수정");
+                    savedVoucher = v;
                     U.toast(v.no + " 전표를 수정했습니다.");
                 } else {
                     var created = Object.assign({ id: "v" + Date.now().toString(36), no: nextNumber(data.date), status: "pending", writer: me.name, createdAt: Date.now(), history: [] }, data);
                     log(created, "등록");
                     list.push(created);
+                    savedVoucher = created;
                     U.toast(created.no + " 전표를 등록했습니다. 마스터·관리자의 승인을 기다립니다.");
                     if (fFrom.value && created.date < fFrom.value) fFrom.value = created.date;
                     if (fTo.value && created.date > fTo.value) fTo.value = created.date;
                     state.tab = "all";
                 }
                 save();
+                if (savedVoucher) {
+                    syncBackLinks(savedVoucher);
+                    if (savedVoucher.aiMeta && savedVoucher.aiMeta.aiRunId) {
+                        GWAI.confirmAudit(savedVoucher.aiMeta.aiRunId, "voucher", savedVoucher.id, savedVoucher);
+                    }
+                }
                 renderWriterOptions();
                 U.closeModal(formModal);
                 render();
+                refreshPrecheck();
             });
         });
 
@@ -504,25 +731,70 @@
             if (!v) return;
             detailId = id;
             document.getElementById("detail-title").textContent = "전표 상세 · " + v.no;
+            var linkHtml = [];
+            if (v.linkedProjectNo) linkHtml.push('<a class="ai-evidence-link" href="../sales/sales.html?q=' + encodeURIComponent(v.linkedProjectNo) + '">프로젝트 ' + esc(v.linkedProjectNo) + " →</a>");
+            if (v.linkedExpenseId && GW.canAccess("cost")) linkHtml.push('<a class="ai-evidence-link" href="../cost/cost.html?q=' + encodeURIComponent(v.summary) + '">비용관리 반영됨 →</a>');
+            var attHtml = v.attachmentId
+                ? '<a class="ai-evidence-link" target="_blank" rel="noopener" href="' + GWAI.attachmentUrl(v.attachmentId) + '">' + esc(v.attachmentName || "증빙 보기") + " →</a>"
+                : "미첨부";
+            var aiHtml = v.aiMeta && v.aiMeta.aiRunId
+                ? '<span class="ai-badge is-verified">✓ ' + esc((v.aiMeta.provider || "mock").toUpperCase()) + " 초안 · 사람 확인 완료</span>"
+                : "수기 입력";
             var fields = [
                 ["전표번호", v.no], ["전표일", v.date],
                 ["구분", '<span class="st ' + KINDS[v.kind].cls + '">' + KINDS[v.kind].label + "</span>"],
                 ["계정과목", esc(v.account || "—")], ["거래처", esc(v.partner || "—") + GW.bizBadge(v.bizStatus, v.bizStatusName)], ["적요", esc(v.summary)],
                 ["사업자번호", v.bizNo ? esc(String(v.bizNo).replace(/(\d{3})(\d{2})(\d{5})/, "$1-$2-$3")) + (v.bizTaxType ? " · " + esc(v.bizTaxType) : "") : "—"],
                 ["금액", U.won(v.amount) + "원"], ["상태", '<span class="st ' + STATUS[v.status].cls + '">' + STATUS[v.status].label + "</span>"],
+                ["증빙 첨부", attHtml], ["모듈 연계", linkHtml.length ? linkHtml.join(" · ") : "—"], ["입력 방식", aiHtml],
                 ["작성자", esc(v.writer)], ["메모", esc(v.memo || "—")]
             ];
             document.getElementById("detail-grid").innerHTML = fields.map(function (f) { return "<dt>" + f[0] + "</dt><dd>" + f[1] + "</dd>"; }).join("");
+            var detailAttPreview = document.getElementById("detail-att-preview");
+            if (v.attachmentId && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(detailAttPreview, {
+                    attachmentId: v.attachmentId,
+                    name: v.attachmentName || "증빙 파일"
+                });
+            } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                GWAI.clearAttachmentPreview(detailAttPreview);
+            }
+            document.getElementById("detail-precheck").innerHTML = GWAI.renderPrecheckCard(alertsOfVoucher(v.id), "../");
             document.getElementById("detail-history").innerHTML = (v.history || []).slice().reverse().map(function (h) {
                 return "<li>" + esc(h.at) + " · " + esc(h.by) + " · " + esc(h.action) + "</li>";
             }).join("") || "<li>이력 없음</li>";
             var pending = v.status === "pending";
             document.getElementById("d-approve").hidden = !(canApprove && pending);
             document.getElementById("d-reject").hidden = !(canApprove && pending);
+            document.getElementById("d-to-cost").hidden = !(GW.canAccess("cost") && v.status === "approved" && v.kind !== "sales" && !v.linkedExpenseId);
             document.getElementById("d-edit").hidden = !(pending && (canApprove || v.writer === me.name));
             document.getElementById("d-delete").hidden = !canDelete(v);
             U.openModal(detailModal);
         }
+        document.getElementById("d-to-cost").addEventListener("click", function () {
+            var v = byId(detailId);
+            if (!v) return;
+            GWAI.setPendingDraft("cost", {
+                sourceType: "receipt",
+                linkedReceiptId: v.id,
+                linkedReceiptNo: v.no,
+                date: v.date,
+                amount: v.amount,
+                item: v.summary,
+                vendor: v.partner || "",
+                category: GWAI.ACCOUNT_TO_CATEGORY[v.account] || "etc",
+                evidence: v.evidence || (v.attachmentId ? "card" : "none"),
+                attachmentId: v.attachmentId || "",
+                attachmentName: v.attachmentName || "",
+                bizNo: v.bizNo || "",
+                bizStatus: v.bizStatus || "",
+                bizStatusName: v.bizStatusName || "",
+                bizTaxType: v.bizTaxType || "",
+                bizEnd: v.bizEnd || "",
+                memo: "승인 전표 " + v.no + " 반영"
+            });
+            location.href = "../cost/cost.html?draft=1";
+        });
         document.getElementById("d-approve").addEventListener("click", function () { U.closeModal(detailModal); changeStatus([detailId], "approved"); });
         document.getElementById("d-reject").addEventListener("click", function () { U.closeModal(detailModal); changeStatus([detailId], "rejected"); });
         document.getElementById("d-delete").addEventListener("click", function () { U.closeModal(detailModal); removeVouchers([detailId]); });
@@ -540,13 +812,21 @@
 
         resetFilters();
         renderWriterOptions();
-        var q = new URLSearchParams(location.search).get("q");
+        var params = new URLSearchParams(location.search);
+        var q = params.get("q");
+        var hasDraft = params.get("draft");
         if (q) {
             fSearch.value = q;
             fFrom.value = "";
             history.replaceState(null, "", location.pathname);
         }
         render();
+        refreshPrecheck();
+        if (hasDraft) {
+            history.replaceState(null, "", location.pathname);
+            var pendingDraft = GWAI.consumePendingDraft("receipt");
+            if (pendingDraft) openForm(null, pendingDraft);
+        }
     })();
     </script>
 </body>

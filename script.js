@@ -453,10 +453,18 @@
       li.innerHTML =
         "<span class=\"work-instructions-num\">" + num + "</span>" +
         "<span class=\"work-instructions-type " + typeClass + "\">" + typeLabel + "</span>" +
-        "<span class=\"work-instructions-text\">" + escapeHtml(item.text) + "</span>" +
+        "<span class=\"work-instructions-text\"><span>" + escapeHtml(item.text) + "</span>" +
+        '<button type="button" class="ai-extract-btn" data-extract-work="' + escapeHtml(item.id) + '" title="AI로 할 일 초안 추출">✦ 할 일 추출</button>' + "</span>" +
         "<span class=\"work-instructions-date\">" + escapeHtml(dateStr) + "</span>" +
         "<span class=\"work-instructions-requester\">" + requesterStr + "</span>";
       workInstructionsListEl.appendChild(li);
+    });
+    workInstructionsListEl.querySelectorAll("[data-extract-work]").forEach(function (btn) {
+      btn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var item = workInstructionsData.find(function (w) { return w.id === btn.dataset.extractWork; });
+        if (item) runTodoExtraction(item.text, "work", item.id, item.requester || "");
+      });
     });
     if (num === 0) {
       var empty = document.createElement("li");
@@ -1071,14 +1079,21 @@
       chatMessages.appendChild(placeholder);
       return;
     }
-    list.forEach(function (m) {
+    list.forEach(function (m, idx) {
       var div = document.createElement("div");
       div.className = m.isSelf ? "chat-msg self" : "chat-msg other";
       div.innerHTML =
         "<span class=\"msg-sender\">" + escapeHtml(m.sender) + "</span>" +
         "<span class=\"msg-text\">" + escapeHtml(m.text) + "</span>" +
-        "<span class=\"msg-time\">" + escapeHtml(m.time) + "</span>";
+        "<span class=\"msg-time\">" + escapeHtml(m.time) +
+        ' <button type="button" class="ai-extract-btn" data-extract-chat="' + idx + '" title="할 일 초안으로 추출">할 일 추출</button>' + "</span>";
       chatMessages.appendChild(div);
+    });
+    chatMessages.querySelectorAll("[data-extract-chat]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var msg = list[Number(btn.dataset.extractChat)];
+        if (msg) runTodoExtraction(msg.text, "chat", currentRoomId, msg.sender || "");
+      });
     });
     chatMessages.scrollTop = chatMessages.scrollHeight;
   }
@@ -1657,6 +1672,40 @@
     } catch (e) {}
     return Object.keys(found).map(function (key) { return found[key]; });
   }
+  var homePrecheckSummary = null;
+  var pendingTodoAiRunId = "";
+  function runTodoExtraction(text, sourceType, sourceId, requester) {
+    if (!window.GWAI) return;
+    GWAI.extractTodo({ text: text, sourceType: sourceType, sourceId: sourceId, requester: requester || "", today: todayIso() })
+      .then(function (res) {
+        if (!res.ok) {
+          showToast((res.data && res.data.error) || "할 일 초안을 추출하지 못했습니다.");
+          return;
+        }
+        var d = res.data.draft || {};
+        pendingTodoAiRunId = res.data.aiRunId || "";
+        if (todoQuickInput) {
+          todoQuickInput.value = d.text || text.slice(0, 50);
+          todoQuickInput.scrollIntoView({ behavior: "smooth", block: "center" });
+          todoQuickInput.focus();
+        }
+        if (todoQuickDate && d.dueDate) todoQuickDate.value = d.dueDate;
+        if (window.GWAI && GWAI.markAiFilled) {
+          GWAI.markAiFilled([todoQuickInput, d.dueDate ? todoQuickDate : null]);
+        }
+        showToast("AI 할 일 초안을 채웠습니다. 확인 후 Enter 또는 추가를 누르세요." + (d.holidayNote ? " (" + d.holidayNote + ")" : ""));
+      });
+  }
+  function refreshHomePrecheck() {
+    if (!window.GWAI) return;
+    GWAI.precheck("all").then(function (res) {
+      if (res && res.ok && res.data && res.data.summary) {
+        homePrecheckSummary = res.data.summary;
+        renderDashboard();
+      }
+    });
+  }
+
   function renderBriefing(cost, overdue, urgent, dueToday) {
     var host = document.getElementById("dash-brief");
     if (!host) return;
@@ -1686,6 +1735,19 @@
     if (todaysEvents.length) items.push({ tone: "info", icon: "clock", title: "오늘 일정 " + todaysEvents.length + "건", text: (todaysEvents[0].startTime || "") + " " + todaysEvents[0].title });
     var closed = closedPartners();
     if (closed.length) items.push({ tone: "danger", icon: "alert", title: "휴·폐업 거래처 " + closed.length + "곳", text: closed[0].name + (closed[0].status ? " · " + closed[0].status : ""), href: closed[0].href });
+    if (homePrecheckSummary && (homePrecheckSummary.duplicateCount || homePrecheckSummary.amountSpikeCount || homePrecheckSummary.missingEvidenceCount)) {
+      var pParts = [];
+      if (homePrecheckSummary.duplicateCount) pParts.push("중복 의심 " + homePrecheckSummary.duplicateCount + "건");
+      if (homePrecheckSummary.amountSpikeCount) pParts.push("금액 급증 " + homePrecheckSummary.amountSpikeCount + "건");
+      if (homePrecheckSummary.missingEvidenceCount) pParts.push("증빙 누락 " + homePrecheckSummary.missingEvidenceCount + "건");
+      items.unshift({
+        tone: homePrecheckSummary.duplicateCount ? "danger" : "warning",
+        icon: "receipt",
+        title: "전표·지출 사전 점검 " + (homePrecheckSummary.totalAlerts || 0) + "건",
+        text: pParts.join(" · "),
+        href: "receipt/receipt.html"
+      });
+    }
     if (!items.length && dueToday) items.push({ tone: "info", icon: "clock", title: "오늘 마감 " + dueToday + "건", text: "오늘 안에 처리할 업무가 있습니다.", focus: "today" });
     if (!items.length) items.push({ tone: "success", icon: "check", title: "확인이 필요한 이슈가 없습니다", text: "급한 업무와 비용 이슈가 모두 정리되어 있어요." });
 
@@ -1722,15 +1784,24 @@
       if (todoQuickInput) todoQuickInput.focus();
       return;
     }
-    todoData.unshift({
+    var newTodo = {
       id: "todo-" + Date.now(),
       text: text,
       done: false,
       dueDate: (todoQuickDate && todoQuickDate.value) || todayIso(),
       assignee: CURRENT_USER,
-    });
+    };
+    todoData.unshift(newTodo);
     saveTodos();
-    if (todoQuickInput) todoQuickInput.value = "";
+    if (pendingTodoAiRunId && window.GWAI) {
+      GWAI.confirmAudit(pendingTodoAiRunId, "todo", newTodo.id, newTodo);
+      pendingTodoAiRunId = "";
+    }
+    if (todoQuickInput) {
+      todoQuickInput.value = "";
+      todoQuickInput.classList.remove("is-ai-filled");
+    }
+    if (todoQuickDate) todoQuickDate.classList.remove("is-ai-filled");
     renderMainTodoList();
     refreshEfficiencyUI();
   }
@@ -1873,6 +1944,7 @@
   renderMainWorkList();
   renderMainTodoList();
   refreshEfficiencyUI();
+  refreshHomePrecheck();
 
   // 다른 화면에서 넘어온 요청 처리 (?q= 검색, ?account=1(내 정보), ?chat=1)
   var params = new URLSearchParams(location.search);
