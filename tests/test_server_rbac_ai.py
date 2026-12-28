@@ -284,6 +284,12 @@ class ServerRbacAndAiIntegrationTests(unittest.TestCase):
         st_aud, aud_data, _ = self.master.request("GET", "/api/ai/audit")
         self.assertEqual(st_aud, 200)
         self.assertEqual(aud_data["stats"]["verifiedCount"], 1)
+        self.assertEqual(len(aud_data["logs"]), 1)
+        log_item = aud_data["logs"][0]
+        self.assertEqual(log_item["verifiedByName"], "김관리")
+        self.assertEqual(log_item["suggestedData"]["amount"], 2200000)
+        self.assertEqual(log_item["finalData"]["amount"], 2250000)
+        self.assertIn("amount", log_item["editedFields"])
 
         # 4) 마스터가 한도를 1회로 낮추면 다음 OCR 호출은 429 한도 초과 차단
         st_set, _, _ = self.master.request("POST", "/api/ai/settings", {"plan": "free", "monthlyLimit": 1})

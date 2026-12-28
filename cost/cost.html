@@ -270,6 +270,7 @@
                             <button type="button" class="btn-secondary" id="f-ocr-btn">AI 초안 채우기</button>
                             <a class="ai-evidence-link" id="f-att-link" target="_blank" rel="noopener" hidden>첨부 보기</a>
                         </div>
+                        <div class="ai-att-preview" id="f-att-preview" hidden></div>
                         <p class="ai-draft-status" id="f-ocr-status" hidden></p>
                     </div>
                     <div class="cost-form">
@@ -762,6 +763,7 @@
         var fOcrBtn = document.getElementById("f-ocr-btn");
         var fOcrStatus = document.getElementById("f-ocr-status");
         var fAttLink = document.getElementById("f-att-link");
+        var fAttPreview = document.getElementById("f-att-preview");
         var fLinkBanner = document.getElementById("f-link-banner");
         function showCostOcrStatus(text, tone) {
             fOcrStatus.hidden = !text;
@@ -769,14 +771,34 @@
             fOcrStatus.className = "ai-draft-status" + (tone ? " is-" + tone : "");
         }
         function syncCostAttLink() {
+            var localFile = fFile.files && fFile.files[0];
             if (expDraftMeta.attachmentId) {
                 fAttLink.hidden = false;
                 fAttLink.href = GWAI.attachmentUrl(expDraftMeta.attachmentId);
                 fAttLink.textContent = "첨부 보기 (" + (expDraftMeta.attachmentName || "증빙") + ")";
+                if (window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(fAttPreview, {
+                        attachmentId: expDraftMeta.attachmentId,
+                        name: expDraftMeta.attachmentName || "증빙 파일"
+                    });
+                }
             } else {
                 fAttLink.hidden = true;
+                if (localFile && window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(fAttPreview, { file: localFile });
+                } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                    GWAI.clearAttachmentPreview(fAttPreview);
+                }
             }
         }
+        fFile.addEventListener("change", function () {
+            var file = fFile.files && fFile.files[0];
+            if (file && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(fAttPreview, { file: file });
+            } else {
+                syncCostAttLink();
+            }
+        });
         function syncCostLinkBanner() {
             if (expDraftMeta.linkedReceiptNo) {
                 fLinkBanner.hidden = false;

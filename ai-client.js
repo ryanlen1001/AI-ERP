@@ -186,6 +186,100 @@
     });
   }
 
+  function detectPreviewKind(name, contentType) {
+    var ct = String(contentType || "").toLowerCase();
+    var nm = String(name || "").toLowerCase();
+    if (ct.indexOf("image/") === 0 || /\.(png|jpe?g|webp|gif)$/.test(nm)) return "image";
+    if (ct === "application/pdf" || /\.pdf$/.test(nm)) return "pdf";
+    if (ct.indexOf("text/") === 0 || /\.txt$/.test(nm)) return "text";
+    return "other";
+  }
+
+  function clearAttachmentPreview(container) {
+    if (!container) return;
+    if (container._previewBlobUrl) {
+      try { URL.revokeObjectURL(container._previewBlobUrl); } catch (e) {}
+      container._previewBlobUrl = "";
+    }
+    container.innerHTML = "";
+    container.hidden = true;
+  }
+
+  function renderAttachmentPreview(container, opts) {
+    if (!container) return;
+    clearAttachmentPreview(container);
+    var cfg = opts || {};
+    var file = cfg.file || null;
+    var url = cfg.url || (cfg.attachmentId ? attachmentUrl(cfg.attachmentId) : "");
+    var name = cfg.name || (file && file.name) || "증빙 파일";
+    var contentType = cfg.contentType || (file && file.type) || "";
+    if (!file && !url) return;
+
+    var kind = detectPreviewKind(name, contentType);
+    var src = url;
+    if (file) {
+      src = URL.createObjectURL(file);
+      container._previewBlobUrl = src;
+    }
+
+    var kindLabel = kind === "image" ? "이미지" : kind === "pdf" ? "PDF" : kind === "text" ? "텍스트" : "첨부";
+    var startCollapsed = !!cfg.collapsed;
+    var bodyId = (container.id || "att-prev") + "-body-" + Math.random().toString(36).slice(2, 6);
+    var bodyHtml = "";
+    if (kind === "image") {
+      bodyHtml = '<div class="ai-att-img-wrap"><img class="ai-att-img" src="' + escapeHtml(src) + '" alt="증빙 이미지 미리보기: ' + escapeHtml(name) + '"></div>';
+    } else if (kind === "pdf") {
+      bodyHtml = '<object class="ai-att-pdf" data="' + escapeHtml(src) + '#toolbar=1&view=FitH" type="application/pdf" aria-label="증빙 PDF 미리보기: ' + escapeHtml(name) + '">' +
+        '<div class="ai-att-pdf-fallback">' +
+        '<strong>PDF 인라인 미리보기를 지원하지 않는 브라우저입니다.</strong>' +
+        '<span>' + escapeHtml(name) + '</span>' +
+        (src ? '<a class="btn-secondary btn-sm" href="' + escapeHtml(src) + '" target="_blank" rel="noopener">새 탭에서 PDF 열기 ↗</a>' : "") +
+        "</div></object>" +
+        '<p class="ai-att-fallback">PDF가 보이지 않으면 위 "새 탭에서 열기"를 눌러 확인하세요.</p>';
+    } else if (kind === "text") {
+      bodyHtml = '<pre class="ai-att-text">불러오는 중…</pre>';
+    } else {
+      bodyHtml = '<p class="ai-att-fallback">이 파일 형식은 인라인 미리보기를 지원하지 않습니다.</p>';
+    }
+
+    container.innerHTML =
+      '<div class="ai-att-preview-head">' +
+      '<span class="ai-att-preview-meta"><span class="ai-badge is-link" style="margin-left:0">' + kindLabel + '</span>' +
+      '<span class="ai-att-preview-name" title="' + escapeHtml(name) + '">' + escapeHtml(name) + '</span></span>' +
+      '<span class="ai-att-preview-actions">' +
+      '<button type="button" class="btn-ghost btn-sm" data-att-toggle aria-expanded="' + String(!startCollapsed) + '" aria-controls="' + bodyId + '">' + (startCollapsed ? "미리보기 펼치기" : "미리보기 접기") + "</button>" +
+      (src ? '<a class="ai-evidence-link" href="' + escapeHtml(src) + '" target="_blank" rel="noopener">새 탭에서 열기 ↗</a>' : "") +
+      '</span></div>' +
+      '<div class="ai-att-preview-body" id="' + bodyId + '"' + (startCollapsed ? " hidden" : "") + ">" + bodyHtml + "</div>";
+    container.hidden = false;
+
+    var toggleBtn = container.querySelector("[data-att-toggle]");
+    var bodyEl = container.querySelector(".ai-att-preview-body");
+    if (toggleBtn && bodyEl) {
+      toggleBtn.addEventListener("click", function () {
+        var nextHidden = !bodyEl.hidden;
+        bodyEl.hidden = nextHidden;
+        toggleBtn.setAttribute("aria-expanded", String(!nextHidden));
+        toggleBtn.textContent = nextHidden ? "미리보기 펼치기" : "미리보기 접기";
+      });
+    }
+
+    if (kind === "text") {
+      var pre = container.querySelector(".ai-att-text");
+      if (file && pre) {
+        var reader = new FileReader();
+        reader.onload = function () { pre.textContent = String(reader.result || "").slice(0, 4000); };
+        reader.onerror = function () { pre.textContent = "텍스트를 읽을 수 없습니다."; };
+        reader.readAsText(file);
+      } else if (url && pre && isServerMode()) {
+        fetch(url, { credentials: "same-origin" })
+          .then(function (r) { return r.ok ? r.text() : "미리보기를 불러올 수 없습니다."; })
+          .then(function (txt) { pre.textContent = String(txt || "").slice(0, 4000); })
+          .catch(function () { pre.textContent = "미리보기를 불러올 수 없습니다."; });
+      }
+    }
+  }
+
   function renderPrecheckCard(alerts, rootPrefix) {
     var list = alerts || [];
     var prefix = rootPrefix || "../";
@@ -224,6 +318,8 @@
     attachmentUrl: attachmentUrl,
     markAiFilled: markAiFilled,
     clearAiFilled: clearAiFilled,
+    renderAttachmentPreview: renderAttachmentPreview,
+    clearAttachmentPreview: clearAttachmentPreview,
     renderPrecheckCard: renderPrecheckCard
   };
 })();

@@ -201,6 +201,7 @@
                                 <th scope="col">요약</th>
                                 <th scope="col">수정 필드</th>
                                 <th scope="col">사람 검증</th>
+                                <th scope="col" class="center">비교</th>
                             </tr>
                         </thead>
                         <tbody id="ai-audit-tbody"></tbody>
@@ -248,6 +249,37 @@
                 <button type="submit" class="btn-primary">승인</button>
             </div>
         </form>
+    </dialog>
+
+    <dialog id="ai-audit-dialog" class="gw-dialog gw-dialog-wide" aria-labelledby="ai-audit-dialog-title">
+        <div class="audit-diff-dialog-head">
+            <div class="audit-diff-title-wrap">
+                <h3 id="ai-audit-dialog-title">AI 제안 · 사람 승인 비교</h3>
+                <div class="audit-diff-badges" id="ai-audit-dialog-badges"></div>
+            </div>
+            <button type="button" class="modal-close" id="ai-audit-dialog-x" aria-label="닫기">&times;</button>
+        </div>
+        <div class="audit-diff-body">
+            <div class="audit-diff-meta" id="ai-audit-dialog-meta"></div>
+            <p class="audit-diff-notice" id="ai-audit-dialog-notice" hidden></p>
+            <div class="audit-diff-table-wrap">
+                <table class="audit-diff-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">필드</th>
+                            <th scope="col">AI 제안값 (초안)</th>
+                            <th scope="col">사람 승인값 (최종)</th>
+                            <th scope="col">판정</th>
+                        </tr>
+                    </thead>
+                    <tbody id="ai-audit-dialog-tbody"></tbody>
+                </table>
+            </div>
+            <div class="ai-att-preview" id="ai-audit-dialog-att" hidden></div>
+        </div>
+        <div class="audit-diff-footer">
+            <button type="button" class="btn-primary" id="ai-audit-dialog-close">닫기</button>
+        </div>
     </dialog>
 
     <script src="../sync.js"></script>
@@ -935,6 +967,154 @@
         var AI_FEATURE_LABELS = { ocr_draft: "증빙 OCR 초안", extract_todo: "할 일 추출", precheck: "사전 점검" };
         var AI_STATUS_LABELS = { suggested: "초안 대기", accepted: "무수정 확정", edited_accepted: "수정 후 확정", blocked_quota: "한도 초과 차단" };
         var AI_STATUS_CLS = { suggested: "st-violet", accepted: "st-green", edited_accepted: "st-blue", blocked_quota: "st-red" };
+        var AI_FIELD_LABELS = {
+            date: "날짜", amount: "금액", supplyAmount: "공급가액", vatAmount: "부가세",
+            partner: "거래처", vendor: "거래처", bizNo: "사업자번호",
+            summary: "적요 / 내용", item: "내용", category: "비용 분류",
+            voucherKind: "전표 구분", kind: "구분 / 성격", account: "계정과목",
+            evidence: "적격증빙", text: "할 일 내용", dueDate: "목표일",
+            assignee: "담당자", type: "유형"
+        };
+        var AI_VALUE_LABELS = {
+            category: { payroll: "인건비", rent: "임차료·관리비", equipment: "장비·비품", facility: "시설·인테리어", software: "소프트웨어·구독", marketing: "마케팅·광고", outsourcing: "외주·용역", professional: "세무·법무·등록", travel: "교통·출장", welfare: "식대·복리후생", entertainment: "접대비", utility: "통신·공과금", etc: "기타" },
+            evidence: { tax_invoice: "세금계산서", card: "카드전표", cash_receipt: "현금영수증", simple: "간이영수증", none: "미수취" },
+            kind: { sales: "매출", purchase: "매입", general: "일반", op: "운영비", once: "일회성 투자", deposit: "보증금" },
+            voucherKind: { sales: "매출", purchase: "매입", general: "일반" },
+            type: { urgent: "긴급", normal: "일반" }
+        };
+        var aiAuditLogsById = {};
+        var aiAuditDialog = document.getElementById("ai-audit-dialog");
+
+        function formatAuditTime(sec) {
+            if (!sec) return "—";
+            var dt = new Date(sec * 1000);
+            return dt.toLocaleDateString("ko-KR") + " " + dt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+        }
+        function formatAuditValue(key, val) {
+            if (val === undefined || val === null || val === "") return "—";
+            if (key === "amount" || key === "supplyAmount" || key === "vatAmount") {
+                var num = Number(val);
+                return isNaN(num) ? String(val) : Math.round(num).toLocaleString("ko-KR") + "원";
+            }
+            if (key === "bizNo") {
+                var d = String(val).replace(/\D/g, "");
+                return d.length === 10 ? d.replace(/(\d{3})(\d{2})(\d{5})/, "$1-$2-$3") : String(val);
+            }
+            if (AI_VALUE_LABELS[key] && AI_VALUE_LABELS[key][val]) return AI_VALUE_LABELS[key][val];
+            return String(val);
+        }
+        function buildAuditDiffRows(row) {
+            var s = (row.suggestedData && typeof row.suggestedData === "object") ? row.suggestedData : {};
+            var f = (row.finalData && typeof row.finalData === "object") ? row.finalData : {};
+            var verified = !!row.humanVerified;
+            var editedSet = {};
+            (row.editedFields || []).forEach(function (k) { editedSet[k] = true; });
+            var specs = row.feature === "extract_todo"
+                ? [
+                    { key: "text", sKey: "text", fKey: "text", label: "할 일 내용" },
+                    { key: "dueDate", sKey: "dueDate", fKey: "dueDate", label: "목표일" },
+                    { key: "assignee", sKey: "assignee", fKey: "assignee", label: "담당자" },
+                    { key: "type", sKey: "type", fKey: "type", label: "유형" }
+                ]
+                : [
+                    { key: "date", sKey: "date", fKey: "date", label: "날짜" },
+                    { key: "amount", sKey: "amount", fKey: "amount", label: "금액" },
+                    { key: "partner", sKey: "partner", fKey: (f.vendor !== undefined ? "vendor" : "partner"), label: "거래처" },
+                    { key: "bizNo", sKey: "bizNo", fKey: "bizNo", label: "사업자번호" },
+                    { key: "summary", sKey: "summary", fKey: (f.item !== undefined ? "item" : "summary"), label: "적요 / 내용" },
+                    { key: "kind", sKey: (s.voucherKind !== undefined && row.targetType === "voucher" ? "voucherKind" : "kind"), fKey: "kind", label: "구분 / 성격" },
+                    { key: "account", sKey: "account", fKey: "account", label: "계정과목" },
+                    { key: "category", sKey: "category", fKey: "category", label: "비용 분류" },
+                    { key: "evidence", sKey: "evidence", fKey: "evidence", label: "적격증빙" }
+                ];
+            return specs.map(function (sp) {
+                var sv = s[sp.sKey];
+                var fv = verified ? f[sp.fKey] : undefined;
+                if ((sv === undefined || sv === null || sv === "") && (fv === undefined || fv === null || fv === "")) return null;
+                var changed = verified && (
+                    editedSet[sp.fKey] || editedSet[sp.sKey] ||
+                    (sv !== undefined && fv !== undefined && String(sv).trim() !== String(fv).trim())
+                );
+                return {
+                    label: sp.label,
+                    aiText: formatAuditValue(sp.sKey, sv),
+                    humanText: verified ? formatAuditValue(sp.fKey, fv) : "미확정",
+                    changed: changed,
+                    verified: verified
+                };
+            }).filter(Boolean);
+        }
+        function openAuditDetail(runId) {
+            var row = aiAuditLogsById[runId];
+            if (!row || !aiAuditDialog) return;
+            var featLabel = AI_FEATURE_LABELS[row.feature] || row.feature;
+            var stCls = AI_STATUS_CLS[row.status] || "st-gray";
+            var stLbl = AI_STATUS_LABELS[row.status] || row.status;
+            document.getElementById("ai-audit-dialog-title").textContent = featLabel + " · 필드 비교";
+            document.getElementById("ai-audit-dialog-badges").innerHTML =
+                '<span class="ai-badge ' + (row.provider === "live" ? "is-verified" : "is-ai") + '" style="margin-left:0">' + escapeHtml((row.provider || "mock").toUpperCase()) + "</span>" +
+                '<span class="st ' + stCls + '">' + escapeHtml(stLbl) + "</span>" +
+                ((row.editedFields || []).length ? '<span class="ai-badge is-warn" style="margin-left:0">수정 ' + row.editedFields.length + "개 필드</span>" : "");
+            var targetLabel = row.targetType ? (row.targetType + (row.targetId ? " #" + row.targetId : "")) : "미연결";
+            document.getElementById("ai-audit-dialog-meta").innerHTML = [
+                ["실행 사용자", (row.memberName || row.memberId || "—") + (row.memberRole ? " (" + GW.roleLabel(row.memberRole) + ")" : "")],
+                ["실행 시각", formatAuditTime(row.createdAt)],
+                ["사람 검증자", row.humanVerified ? (row.verifiedByName || row.verifiedBy || "확인 완료") : "미검증"],
+                ["검증 시각", row.humanVerified ? formatAuditTime(row.verifiedAt) : "—"],
+                ["연결 대상", targetLabel],
+                ["입력 요약", row.inputSummary || "—"]
+            ].map(function (m) {
+                return '<div class="audit-diff-meta-item"><span>' + escapeHtml(m[0]) + "</span><strong>" + escapeHtml(m[1]) + "</strong></div>";
+            }).join("");
+
+            var noticeEl = document.getElementById("ai-audit-dialog-notice");
+            if (row.status === "blocked_quota") {
+                noticeEl.hidden = false;
+                noticeEl.textContent = "월간 AI 호출 한도를 초과해 차단된 요청입니다. 제안값이 생성되지 않았습니다.";
+            } else if (!row.humanVerified) {
+                noticeEl.hidden = false;
+                noticeEl.textContent = "아직 담당자가 확인·저장하지 않은 AI 초안입니다. 최종 승인값은 사람이 저장한 시점에 기록됩니다.";
+            } else {
+                noticeEl.hidden = true;
+            }
+
+            var attBox = document.getElementById("ai-audit-dialog-att");
+            if (row.attachmentId && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(attBox, {
+                    attachmentId: row.attachmentId,
+                    name: row.inputSummary || "증빙 파일",
+                    collapsed: true
+                });
+            } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                GWAI.clearAttachmentPreview(attBox);
+            }
+
+            var diffRows = buildAuditDiffRows(row);
+            var dtbody = document.getElementById("ai-audit-dialog-tbody");
+            if (!diffRows.length) {
+                dtbody.innerHTML = '<tr><td colspan="4" class="list-empty">비교할 구조화 필드가 없습니다.</td></tr>';
+            } else {
+                dtbody.innerHTML = diffRows.map(function (d) {
+                    var verdict = !d.verified
+                        ? '<span class="st st-violet">검증 대기</span>'
+                        : (d.changed ? '<span class="st st-orange">수정됨</span>' : '<span class="st st-green">일치</span>');
+                    return '<tr class="' + (d.changed ? "is-changed" : "") + '">' +
+                        '<td class="audit-diff-field">' + escapeHtml(d.label) + "</td>" +
+                        '<td class="audit-diff-val' + (d.changed ? " is-ai-old" : "") + '">' + escapeHtml(d.aiText) + "</td>" +
+                        '<td class="audit-diff-val' + (d.changed ? " is-human-new" : "") + '">' + escapeHtml(d.humanText) + "</td>" +
+                        "<td>" + verdict + "</td></tr>";
+                }).join("");
+            }
+            aiAuditDialog.showModal();
+            var closeBtn = document.getElementById("ai-audit-dialog-close");
+            if (closeBtn) closeBtn.focus();
+        }
+        if (aiAuditDialog) {
+            document.getElementById("ai-audit-dialog-close").addEventListener("click", function () { aiAuditDialog.close(); });
+            document.getElementById("ai-audit-dialog-x").addEventListener("click", function () { aiAuditDialog.close(); });
+            aiAuditDialog.addEventListener("click", function (e) { if (e.target === aiAuditDialog) aiAuditDialog.close(); });
+        }
+
         function loadAiAudit() {
             if (!window.GWAI) return;
             GWAI.audit(50, "").then(function (res) {
@@ -943,7 +1123,7 @@
                 var tbody = document.getElementById("ai-audit-tbody");
                 if (!res.ok) {
                     sumEl.textContent = (res.data && res.data.error) || "공유 서버(server.py) 실행 시 AI 감사 로그를 확인할 수 있습니다.";
-                    tbody.innerHTML = '<tr><td colspan="7" class="list-empty">불러올 수 없습니다.</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" class="list-empty">불러올 수 없습니다.</td></tr>';
                     return;
                 }
                 var q = res.data.quota || {};
@@ -975,24 +1155,39 @@
                 document.getElementById("ai-stat-blocked").textContent = (st.blockedQuotaCount || 0) + "건";
                 statEl.textContent = "누적 실행 " + (st.totalRuns || 0) + "건 · 사람 검증 완료 " + (st.verifiedCount || 0) + "건 · 무수정 확정 " + (st.zeroEditCount || 0) + "건 · 한도 차단 " + (st.blockedQuotaCount || 0) + "건";
                 var logs = res.data.logs || [];
+                aiAuditLogsById = {};
                 if (!logs.length) {
-                    tbody.innerHTML = '<tr><td colspan="7" class="list-empty">아직 AI 실행 이력이 없습니다.</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" class="list-empty">아직 AI 실행 이력이 없습니다.</td></tr>';
                     return;
                 }
                 tbody.innerHTML = logs.map(function (row) {
-                    var dt = new Date((row.createdAt || 0) * 1000);
-                    var ts = dt.toLocaleDateString("ko-KR") + " " + dt.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+                    aiAuditLogsById[row.id] = row;
+                    var ts = formatAuditTime(row.createdAt);
                     var stCls = AI_STATUS_CLS[row.status] || "st-gray";
                     var stLbl = AI_STATUS_LABELS[row.status] || row.status;
-                    return "<tr>" +
+                    var editedLabels = (row.editedFields || []).map(function (k) { return AI_FIELD_LABELS[k] || k; });
+                    return '<tr class="ai-audit-row" data-run-id="' + escapeHtml(row.id) + '">' +
                         "<td>" + escapeHtml(ts) + "</td>" +
                         "<td>" + escapeHtml(row.memberName || row.memberId) + "</td>" +
                         "<td>" + escapeHtml(AI_FEATURE_LABELS[row.feature] || row.feature) + "</td>" +
-                        '<td><span class="ai-badge ' + (row.provider === "live" ? "is-verified" : "is-ai") + '">' + escapeHtml((row.provider || "mock").toUpperCase()) + "</span></td>" +
+                        '<td><span class="ai-badge ' + (row.provider === "live" ? "is-verified" : "is-ai") + '" style="margin-left:0">' + escapeHtml((row.provider || "mock").toUpperCase()) + "</span></td>" +
                         "<td>" + escapeHtml(row.inputSummary || "—") + "</td>" +
-                        "<td>" + escapeHtml((row.editedFields || []).join(", ") || "—") + "</td>" +
-                        '<td><span class="st ' + stCls + '">' + escapeHtml(stLbl) + "</span></td></tr>";
+                        "<td>" + escapeHtml(editedLabels.join(", ") || "—") + "</td>" +
+                        '<td><span class="st ' + stCls + '">' + escapeHtml(stLbl) + "</span></td>" +
+                        '<td class="center"><button type="button" class="btn-secondary btn-sm" data-audit-detail="' + escapeHtml(row.id) + '">비교 보기</button></td></tr>';
                 }).join("");
+            });
+        }
+        var aiAuditTbody = document.getElementById("ai-audit-tbody");
+        if (aiAuditTbody) {
+            aiAuditTbody.addEventListener("click", function (e) {
+                var btn = e.target.closest("[data-audit-detail]");
+                if (btn) {
+                    openAuditDetail(btn.dataset.auditDetail);
+                    return;
+                }
+                var tr = e.target.closest("tr[data-run-id]");
+                if (tr) openAuditDetail(tr.dataset.runId);
             });
         }
         var aiSettingsForm = document.getElementById("ai-settings-form");

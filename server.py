@@ -972,14 +972,16 @@ def list_ai_audit(limit=50, feature=""):
         if feature:
             rows = db.execute(
                 "SELECT id, created_at, member_id, member_name, member_role, feature, provider, target_type, target_id, "
-                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status "
+                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status, "
+                "suggested_json, final_json "
                 "FROM ai_audit_logs WHERE feature = ? ORDER BY created_at DESC LIMIT ?",
                 (feature, lim),
             ).fetchall()
         else:
             rows = db.execute(
                 "SELECT id, created_at, member_id, member_name, member_role, feature, provider, target_type, target_id, "
-                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status "
+                "attachment_id, input_summary, edited_fields, human_verified, verified_by, verified_at, status, "
+                "suggested_json, final_json "
                 "FROM ai_audit_logs ORDER BY created_at DESC LIMIT ?",
                 (lim,),
             ).fetchall()
@@ -988,17 +990,34 @@ def list_ai_audit(limit=50, feature=""):
             "SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN status = 'blocked_quota' THEN 1 ELSE 0 END) FROM ai_audit_logs"
         ).fetchone()
+    members_by_id = {str(m.get("id")): m.get("name") or "" for m in members_list() if isinstance(m, dict)}
     logs = []
     for r in rows:
         try:
             edited = json.loads(r[11] or "[]")
         except ValueError:
             edited = []
+        try:
+            suggested_data = json.loads(r[16] or "{}")
+            if not isinstance(suggested_data, dict):
+                suggested_data = {}
+        except ValueError:
+            suggested_data = {}
+        try:
+            final_data = json.loads(r[17] or "{}") if r[17] else {}
+            if not isinstance(final_data, dict):
+                final_data = {}
+        except ValueError:
+            final_data = {}
+        verified_by = r[13] or ""
         logs.append({
             "id": r[0], "createdAt": r[1], "memberId": r[2], "memberName": r[3], "memberRole": r[4],
             "feature": r[5], "provider": r[6], "targetType": r[7], "targetId": r[8],
             "attachmentId": r[9], "inputSummary": r[10], "editedFields": edited,
-            "humanVerified": bool(r[12]), "verifiedBy": r[13], "verifiedAt": r[14], "status": r[15],
+            "humanVerified": bool(r[12]), "verifiedBy": verified_by,
+            "verifiedByName": members_by_id.get(str(verified_by), "") if verified_by else "",
+            "verifiedAt": r[14], "status": r[15],
+            "suggestedData": suggested_data, "finalData": final_data,
         })
     return {
         "logs": logs,

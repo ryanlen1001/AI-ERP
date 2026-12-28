@@ -95,9 +95,23 @@
 
 ---
 
-## 6. 남은 과제 (후속 디자인·프론트 고도화 후보)
+## 6. 후속 고도화 구현 완료 (2차 업데이트)
 
-1. **증빙 이미지·PDF 사이드 프리뷰**: 현재 전표/지출 모달의 `첨부 보기`는 새 탭 열기로 동작하며, 향후 모달 내 인라인 썸네일·분할 미리보기 뷰어로 확장할 수 있다.
-2. **AI 감사 로그 Diff 상세 뷰어**: `admin/admin.html`의 감사 로그 표에서 각 행 클릭 시 `suggested_json` vs `final_json` 필드 단위 변경 내역을 펼쳐 보는 드로어/모달을 추가할 수 있다.
-3. **사이드바 접기(아이콘 레일) 모드**: 데스크톱 1280px 이하 환경에서 넓은 표 공간을 더 확보하기 위한 접이식 아이콘 레일 토글을 선택적으로 확장할 수 있다.
+기존 남은 과제 3건을 모두 공통 디자인 토큰과 컴포넌트로 구현·검증했다.
+
+1. **증빙 이미지·PDF 인라인 미리보기** (`ai-client.js`, `styles.css`, `cost/cost.html`, `receipt/receipt.html`)
+   - 공통 헬퍼 `GWAI.renderAttachmentPreview` / `GWAI.clearAttachmentPreview`를 추가해 지출 입력·수정 모달, 전표 등록·수정 모달, 전표 상세 모달, 관리자 AI 감사 비교 모달에서 이미지(`<img>`), PDF(`<object type="application/pdf">` + 미지원 브라우저 폴백), 텍스트(`<pre>`)를 모달 안에서 바로 미리볼 수 있다.
+   - 파일 선택 즉시 로컬 `Blob URL`로 미리보기(정리 시 `URL.revokeObjectURL` 자동 해제)하며, 저장된 `attachmentId`는 `/api/attachments/<id>`(`Content-Disposition: inline`)를 직접 렌더링한다. 접기/펼치기와 새 탭 열기를 함께 제공한다.
+2. **관리자 AI 감사 로그 필드 단위 비교 상세 보기** (`server.py`, `admin/admin.html`, `agent.css`, `tests/test_server_rbac_ai.py`)
+   - `server.py` `list_ai_audit` 응답에 기존 저장된 `suggested_json`, `final_json`을 파싱한 `suggestedData`, `finalData`와 `verifiedByName`을 하위 호환 방식으로 추가하고 단위 테스트로 검증했다.
+   - `admin/admin.html` `AI 감사·구독` 탭에 `비교 보기` 버튼과 비교 다이얼로그(`#ai-audit-dialog`)를 추가해 AI 제안값(초안)과 사람 승인값(최종)을 필드 단위로 비교한다. 수정된 필드는 강조 행·취소선·강조 텍스트·`수정됨` 배지로, 미수정 필드는 `일치`, 미확정 초안은 `검증 대기`로 구분한다.
+3. **1280px 이하 아이콘 레일 접이식 사이드바** (`shell.js`, `styles.css`)
+   - 뷰포트 `901px~1280px`에서 기본으로 아이콘 레일(`72px`)로 접히며, 헤더의 토글 버튼(`#btn-side-rail`, `aria-controls="app-side"`, `aria-expanded`) 또는 키보드 `[` 단축키로 펼침/접힘을 전환할 수 있다.
+   - 사용자 선택은 서버 동기화와 무관한 로컬 키(`gw-side-collapsed`)에 저장되어 새로고침 후에도 유지된다. 레일 상태에서는 마우스 호버와 키보드 포커스(`focusin`) 모두에서 `overflow-y: auto`에 잘리지 않는 플로팅 툴팁(`role="tooltip"`)으로 메뉴 라벨을 안내한다.
+
+### 2차 추가 스크린샷 (`docs/design/screenshots/`)
+- **증빙 인라인 미리보기 (이미지·PDF)**: `scr04-cost-preview-desktop.png`, `scr04-cost-preview-mobile.png`, `scr04-cost-preview-dark-desktop.png`, `scr05-receipt-pdf-preview-desktop.png`, `scr05-receipt-pdf-preview-mobile.png`, `scr05-receipt-pdf-preview-dark-desktop.png`
+- **AI 감사 필드 비교 상세**: `scr07-admin-ai-tab-desktop.png` (갱신), `scr07-admin-ai-diff-desktop.png`, `scr07-admin-ai-diff-mobile.png`, `scr07-admin-ai-diff-dark-desktop.png`
+- **1280px 이하 아이콘 레일 사이드바**: `scr02-rail-1200-desktop.png`, `scr02-rail-1200-dark.png`, `scr05-rail-1200-desktop.png`
+
 

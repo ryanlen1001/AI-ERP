@@ -36,7 +36,10 @@
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
-    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>'
+    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+    panelCollapse: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m15 9-3 3 3 3"/>',
+    panelExpand: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="m13 9 3 3-3 3"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>'
   };
   var THEME_KEY = "gw-theme";
   function currentTheme() {
@@ -112,11 +115,11 @@
     if (!allowed) tag = '<span class="nav-tag">' + icon("lock", "icon-xs") + "</span>";
     else if (item.soon) tag = '<span class="nav-tag">준비 중</span>';
     if (allowed && item.href && !item.soon) {
-      return '<a class="nav-item' + (active ? " is-active" : "") + '" data-menu="' + item.id + '" href="' + ROOT + item.href + '"' + (active ? ' aria-current="page"' : "") + ">" +
+      return '<a class="nav-item' + (active ? " is-active" : "") + '" data-menu="' + item.id + '" data-rail-tip="' + escapeHtml(item.label) + '" title="' + escapeHtml(item.label) + '" aria-label="' + escapeHtml(item.label) + '" href="' + ROOT + item.href + '"' + (active ? ' aria-current="page"' : "") + ">" +
         icon(item.icon) + '<span class="nav-label">' + escapeHtml(item.label) + "</span>" + tag + "</a>";
     }
     var reason = !allowed ? "접근 권한이 없습니다" : "준비 중인 기능입니다";
-    return '<button type="button" class="nav-item is-disabled" data-menu="' + item.id + '" data-reason="' + escapeHtml(item.label + ": " + reason) + '">' +
+    return '<button type="button" class="nav-item is-disabled" data-menu="' + item.id + '" data-rail-tip="' + escapeHtml(item.label + (item.soon ? " (준비 중)" : " (권한 없음)")) + '" title="' + escapeHtml(item.label) + '" aria-label="' + escapeHtml(item.label + ": " + reason) + '" data-reason="' + escapeHtml(item.label + ": " + reason) + '">' +
       icon(item.icon) + '<span class="nav-label">' + escapeHtml(item.label) + "</span>" + tag + "</button>";
   }
 
@@ -128,10 +131,13 @@
     var initial = (me.name || "?").charAt(0);
     // 맨 위 '내 정보' → 메뉴 → 맨 아래 화면별 영역 순서
     return '<aside class="side" id="app-side" aria-label="주 메뉴">' +
-      '<a class="side-brand" href="' + ROOT + 'index.html"><span class="side-logo" aria-hidden="true">R</span><span class="side-brand-text">RYANLEN ERP</span></a>' +
+      '<div class="side-head">' +
+      '<a class="side-brand" href="' + ROOT + 'index.html" data-rail-tip="RYANLEN ERP" title="RYANLEN ERP"><span class="side-logo" aria-hidden="true">R</span><span class="side-brand-text">RYANLEN ERP</span></a>' +
+      '<button type="button" class="side-rail-btn" id="btn-side-rail" aria-controls="app-side" aria-expanded="true" aria-label="사이드바 접기" title="사이드바 접기 ([)">' + icon("panelCollapse", "icon-sm") + "</button>" +
+      "</div>" +
       '<section class="side-me" aria-label="내 정보">' +
       '<span class="side-me-label">내 정보</span>' +
-      '<button type="button" class="side-me-row side-me-trigger" id="side-profile" aria-haspopup="menu" aria-expanded="false"><span class="avatar">' + escapeHtml(initial) + "</span>" +
+      '<button type="button" class="side-me-row side-me-trigger" id="side-profile" data-rail-tip="' + escapeHtml(me.name + " · " + GW.roleLabel(me.role)) + '" title="' + escapeHtml(me.name + " · " + GW.roleLabel(me.role)) + '" aria-haspopup="menu" aria-expanded="false"><span class="avatar">' + escapeHtml(initial) + "</span>" +
       '<span class="side-me-text"><span class="side-profile-name">' + escapeHtml(me.name) + "</span>" +
       '<span class="side-profile-role">' + escapeHtml(me.title || "") + "</span></span>" +
       icon("chevron", "icon-sm side-me-caret") + "</button>" +
@@ -220,8 +226,121 @@
     syncSetup();
   }
   var sideBottom = document.querySelector("[data-shell-side-bottom]");
-  if (sideBottom) layout.querySelector("#side-bottom").appendChild(sideBottom);
-  else layout.querySelector("#side-bottom").remove();
+  if (sideBottom) {
+    layout.querySelector("#side-bottom").appendChild(sideBottom);
+    var calToggle = sideBottom.querySelector(".cal-toggle");
+    if (calToggle && !calToggle.querySelector(".cal-toggle-icon")) {
+      var calIc = document.createElement("span");
+      calIc.className = "cal-toggle-icon";
+      calIc.setAttribute("aria-hidden", "true");
+      calIc.innerHTML = icon("calendar", "icon-sm");
+      calToggle.insertBefore(calIc, calToggle.firstChild);
+      calToggle.setAttribute("data-rail-tip", "일정");
+      calToggle.setAttribute("title", "일정");
+    }
+  } else {
+    layout.querySelector("#side-bottom").remove();
+  }
+
+  // ---------- 1280px 이하 아이콘 레일 사이드바 (상태 유지 · 키보드 접근 가능) ----------
+  var SIDE_PREF_KEY = "gw-side-collapsed";
+  var railBtn = document.getElementById("btn-side-rail");
+  var railMq = window.matchMedia ? window.matchMedia("(max-width: 1280px) and (min-width: 901px)") : null;
+  var railTipEl = document.createElement("div");
+  railTipEl.className = "side-rail-tooltip";
+  railTipEl.setAttribute("role", "tooltip");
+  railTipEl.hidden = true;
+  document.body.appendChild(railTipEl);
+
+  function readSidePref() {
+    try {
+      var v = localStorage.getItem(SIDE_PREF_KEY);
+      return v === "1" || v === "0" ? v : "";
+    } catch (e) { return ""; }
+  }
+  function saveSidePref(collapsed) {
+    try { localStorage.setItem(SIDE_PREF_KEY, collapsed ? "1" : "0"); } catch (e) {}
+  }
+  function isRailViewport() {
+    return window.innerWidth >= 901;
+  }
+  function desiredCollapsed() {
+    var pref = readSidePref();
+    if (pref === "1") return true;
+    if (pref === "0") return false;
+    return !!(railMq && railMq.matches);
+  }
+  function hideRailTip() {
+    railTipEl.hidden = true;
+  }
+  function showRailTip(target) {
+    if (!layout.classList.contains("is-side-collapsed") || !isRailViewport()) return hideRailTip();
+    var text = target && target.getAttribute("data-rail-tip");
+    if (!text) return hideRailTip();
+    railTipEl.textContent = text;
+    railTipEl.hidden = false;
+    var r = target.getBoundingClientRect();
+    railTipEl.style.left = Math.round(r.right + 10) + "px";
+    railTipEl.style.top = Math.round(r.top + (r.height - railTipEl.offsetHeight) / 2) + "px";
+  }
+  function applySideCollapsed(collapsed) {
+    layout.classList.toggle("is-side-collapsed", collapsed);
+    hideRailTip();
+    if (railBtn) {
+      railBtn.setAttribute("aria-expanded", String(!collapsed));
+      railBtn.setAttribute("aria-label", collapsed ? "사이드바 펼치기" : "사이드바 접기");
+      railBtn.title = collapsed ? "사이드바 펼치기 ([)" : "사이드바 접기 ([)";
+      railBtn.innerHTML = icon(collapsed ? "panelExpand" : "panelCollapse", "icon-sm");
+    }
+  }
+  applySideCollapsed(desiredCollapsed());
+  if (railBtn) {
+    railBtn.addEventListener("click", function () {
+      var next = !layout.classList.contains("is-side-collapsed");
+      saveSidePref(next);
+      applySideCollapsed(next);
+    });
+  }
+  if (railMq) {
+    var onMq = function () {
+      if (!readSidePref()) applySideCollapsed(railMq.matches);
+      hideRailTip();
+    };
+    if (railMq.addEventListener) railMq.addEventListener("change", onMq);
+    else if (railMq.addListener) railMq.addListener(onMq);
+  }
+  var sideEl = layout.querySelector("#app-side");
+  sideEl.addEventListener("mouseover", function (e) {
+    var t = e.target.closest("[data-rail-tip]");
+    if (t) showRailTip(t);
+  });
+  sideEl.addEventListener("mouseout", function (e) {
+    if (e.target.closest("[data-rail-tip]")) hideRailTip();
+  });
+  sideEl.addEventListener("focusin", function (e) {
+    var t = e.target.closest("[data-rail-tip]");
+    if (t) showRailTip(t);
+  });
+  sideEl.addEventListener("focusout", hideRailTip);
+  var calBtnInSide = sideEl.querySelector(".cal-toggle");
+  if (calBtnInSide) {
+    calBtnInSide.addEventListener("click", function () {
+      if (layout.classList.contains("is-side-collapsed") && isRailViewport()) {
+        saveSidePref(false);
+        applySideCollapsed(false);
+      }
+    });
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "[" || e.metaKey || e.ctrlKey || e.altKey) return;
+    var tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
+    if (!isRailViewport()) return;
+    e.preventDefault();
+    var next = !layout.classList.contains("is-side-collapsed");
+    saveSidePref(next);
+    applySideCollapsed(next);
+  });
 
   // 공통 토스트가 없는 페이지를 위해 간단한 안내 표시
   function notice(text) {

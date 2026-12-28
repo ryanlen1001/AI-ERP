@@ -97,6 +97,7 @@
                         <button type="button" class="btn-secondary" id="v-ocr-btn">AI 초안 채우기</button>
                         <a class="ai-evidence-link" id="v-att-link" target="_blank" rel="noopener" hidden>첨부 보기</a>
                     </div>
+                    <div class="ai-att-preview" id="v-att-preview" hidden></div>
                     <p class="ai-draft-status" id="v-ocr-status" hidden></p>
                 </div>
                 <div class="form-grid">
@@ -134,6 +135,7 @@
             </div>
             <div class="modal-body">
                 <dl class="detail-grid" id="detail-grid"></dl>
+                <div class="ai-att-preview" id="detail-att-preview" hidden></div>
                 <div id="detail-precheck"></div>
                 <span class="modal-label">처리 이력</span>
                 <ul class="detail-history" id="detail-history"></ul>
@@ -490,7 +492,7 @@
         var vPartner = document.getElementById("v-partner"), vSummary = document.getElementById("v-summary"), vAmount = document.getElementById("v-amount");
         var vMemo = document.getElementById("v-memo"), formError = document.getElementById("form-error");
         var vFile = document.getElementById("v-file"), vOcrBtn = document.getElementById("v-ocr-btn");
-        var vOcrStatus = document.getElementById("v-ocr-status"), vAttLink = document.getElementById("v-att-link"), vLinkBanner = document.getElementById("v-link-banner");
+        var vOcrStatus = document.getElementById("v-ocr-status"), vAttLink = document.getElementById("v-att-link"), vAttPreview = document.getElementById("v-att-preview"), vLinkBanner = document.getElementById("v-link-banner");
         var editingId = null;
         var formDraftMeta = { attachmentId: "", attachmentName: "", evidence: "", linkedProjectId: "", linkedProjectNo: "", linkedExpenseId: "", aiMeta: null };
         function showOcrStatus(text, tone) {
@@ -499,14 +501,34 @@
             vOcrStatus.className = "ai-draft-status" + (tone ? " is-" + tone : "");
         }
         function syncAttachmentLink() {
+            var localFile = vFile.files && vFile.files[0];
             if (formDraftMeta.attachmentId) {
                 vAttLink.hidden = false;
                 vAttLink.href = GWAI.attachmentUrl(formDraftMeta.attachmentId);
                 vAttLink.textContent = "첨부 보기 (" + (formDraftMeta.attachmentName || "증빙") + ")";
+                if (window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(vAttPreview, {
+                        attachmentId: formDraftMeta.attachmentId,
+                        name: formDraftMeta.attachmentName || "증빙 파일"
+                    });
+                }
             } else {
                 vAttLink.hidden = true;
+                if (localFile && window.GWAI && GWAI.renderAttachmentPreview) {
+                    GWAI.renderAttachmentPreview(vAttPreview, { file: localFile });
+                } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                    GWAI.clearAttachmentPreview(vAttPreview);
+                }
             }
         }
+        vFile.addEventListener("change", function () {
+            var file = vFile.files && vFile.files[0];
+            if (file && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(vAttPreview, { file: file });
+            } else {
+                syncAttachmentLink();
+            }
+        });
         function syncLinkBanner() {
             if (formDraftMeta.linkedProjectNo) {
                 vLinkBanner.hidden = false;
@@ -728,6 +750,15 @@
                 ["작성자", esc(v.writer)], ["메모", esc(v.memo || "—")]
             ];
             document.getElementById("detail-grid").innerHTML = fields.map(function (f) { return "<dt>" + f[0] + "</dt><dd>" + f[1] + "</dd>"; }).join("");
+            var detailAttPreview = document.getElementById("detail-att-preview");
+            if (v.attachmentId && window.GWAI && GWAI.renderAttachmentPreview) {
+                GWAI.renderAttachmentPreview(detailAttPreview, {
+                    attachmentId: v.attachmentId,
+                    name: v.attachmentName || "증빙 파일"
+                });
+            } else if (window.GWAI && GWAI.clearAttachmentPreview) {
+                GWAI.clearAttachmentPreview(detailAttPreview);
+            }
             document.getElementById("detail-precheck").innerHTML = GWAI.renderPrecheckCard(alertsOfVoucher(v.id), "../");
             document.getElementById("detail-history").innerHTML = (v.history || []).slice().reverse().map(function (h) {
                 return "<li>" + esc(h.at) + " · " + esc(h.by) + " · " + esc(h.action) + "</li>";
